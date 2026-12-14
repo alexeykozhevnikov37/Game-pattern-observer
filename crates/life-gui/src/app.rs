@@ -21,7 +21,7 @@ use crate::render::render;
 use crate::stats_panel::{self, PanelEvent};
 use crate::view::View;
 use crate::worker::{
-    Cmd, Frame, SPEEDS, Speed, ViewRequest, Worker, evicted_names, pattern_of, rank,
+    Cmd, Frame, SPEEDS, Speed, ViewRequest, Worker, confirmed_at, evicted_names, pattern_of, rank,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -359,20 +359,28 @@ impl App {
                 }
             }
         }
-        if let Sim::Finished(sim) = &self.sim
-            && self.hover_at != self.cursor
-        {
-            let catalogue = read(&self.catalogue);
-            self.hover = self.cursor.map_or_else(Vec::new, |c| {
-                sim.classifier
-                    .objects_at(c)
-                    .iter()
-                    .map(|o| display_name(&catalogue, &o.pattern))
-                    .collect()
-            });
-            self.hover_at = self.cursor;
+        if self.update_hover() {
             ui.ctx().request_repaint();
         }
+    }
+
+    /// The names under the cursor of a finished run, if the cursor has moved;
+    /// true if they were looked up again.
+    fn update_hover(&mut self) -> bool {
+        let Sim::Finished(sim) = &self.sim else {
+            return false;
+        };
+        if self.hover_at == self.cursor {
+            return false;
+        }
+        let catalogue = read(&self.catalogue);
+        self.hover = self.cursor.map_or_else(Vec::new, |c| {
+            confirmed_at(&sim.classifier, c)
+                .map(|o| display_name(&catalogue, &o.pattern))
+                .collect()
+        });
+        self.hover_at = self.cursor;
+        true
     }
 
     /// Draw, select, copy and paste, on the cells being edited.
@@ -466,10 +474,7 @@ impl App {
         if !allowed(self.state, Action::NamePattern) {
             return;
         }
-        let mut patterns: Vec<_> = sim
-            .classifier
-            .objects_at(cell)
-            .iter()
+        let mut patterns: Vec<_> = confirmed_at(&sim.classifier, cell)
             .map(|o| Arc::clone(&o.pattern))
             .collect();
         match patterns.len() {
@@ -988,14 +993,18 @@ mod tests {
 
     #[test]
     fn hover_names_a_block_while_paused() {
-        let (ctx, mut app) = (egui::Context::default(), app());
-        app.form_open = false;
-        app.set_editing(&BLOCK);
-        run_frame(&ctx, &mut app);
+        let mut cells = BLOCK.to_vec();
+        // Keeps the run going while the block is confirmed.
+        cells.extend(at("b2o$2o$bo!", 40, 0));
+        let (ctx, mut app) = editing(&cells);
         app.start(&ctx);
+        run_until(&ctx, &mut app, |a| {
+            a.frame.as_ref().is_some_and(|f| f.generation >= 2)
+        });
         app.pause(true);
-        let middle = egui::Event::PointerMoved(beside_panel(400.0, 320.0));
-        run_frame_with(&ctx, &mut app, vec![middle]);
+        assert_eq!(app.state, State::Paused);
+        let on_block = egui::Event::PointerMoved(pos_of(&app, (0, 0)));
+        run_frame_with(&ctx, &mut app, vec![on_block]);
         run_until(&ctx, &mut app, |a| {
             a.frame.as_ref().is_some_and(|f| !f.hover.is_empty())
         });
@@ -1768,6 +1777,24 @@ mod tests {
         let tooltip = |t: &(String, Pos2)| t.0 == NAMING_DISABLED;
         let found = (0..60).any(|_| all_texts(&ctx, &mut app).iter().any(tooltip));
         assert!(found, "no tooltip");
+    }
+
+    #[test]
+    fn objects_not_yet_confirmed_are_not_named_or_picked() {
+        // A run stopped while the blinker is still a candidate, shown as "other".
+        let mut app = app();
+        app.form_open = false;
+        let sim = Simulation::new(&at("3o!", 0, 0), ShapeCache::default(), EVICT_DELAY);
+        app.sim = Sim::Finished(Box::new(sim));
+        app.state = State::Finished;
+        let ctx = egui::Context::default();
+        run_frame(&ctx, &mut app);
+        app.cursor = Some((1, 0));
+        app.hover_at = None;
+        assert!(app.update_hover());
+        assert!(app.hover.is_empty(), "{:?}", app.hover);
+        app.pick_at((1, 0));
+        assert!(picked(&app).is_none() && app.chooser.is_none());
     }
 
     #[test]

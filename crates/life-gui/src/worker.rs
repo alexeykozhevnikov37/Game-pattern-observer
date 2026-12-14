@@ -6,7 +6,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use life_core::catalogue::{Catalogue, display_name};
-use life_core::classifier::{Census, Classifier, Counts};
+use life_core::classifier::{Census, Classifier, Counts, Object};
 use life_core::pattern::{Category, PatternKey, Periodic, from_key};
 use life_core::sim::{Outcome, Simulation};
 use life_core::{Cell, Rect};
@@ -192,6 +192,15 @@ pub fn evicted_names(classifier: &Classifier, cat: &Catalogue) -> Vec<(String, u
         .iter()
         .map(|(key, &n)| (display_name(cat, &pattern_of(classifier, key)), n))
         .collect()
+}
+
+/// The objects whose boundary contains `c` that are confirmed: a candidate
+/// is still "other", so it has no name to show or to give.
+pub fn confirmed_at(classifier: &Classifier, c: Cell) -> impl Iterator<Item = &Object> {
+    classifier
+        .objects_at(c)
+        .into_iter()
+        .filter(|o| o.confirmed())
 }
 
 /// The pattern of a key in the census. Ships evicted before this classifier
@@ -382,9 +391,7 @@ impl Runner {
         self.lists = Some(lists);
 
         let hover = request.cursor.map_or_else(Vec::new, |c| {
-            classifier
-                .objects_at(c)
-                .iter()
+            confirmed_at(classifier, c)
                 .map(|o| display_name(catalogue, &o.pattern))
                 .collect()
         });
@@ -570,8 +577,24 @@ mod tests {
     }
 
     #[test]
+    fn hover_skips_objects_not_yet_confirmed() {
+        // At generation 0 the blinker is a candidate only, shown as "other".
+        let worker = spawn(&at(BLINKER, 0, 0));
+        let f = frame_at(&worker, Some((1, 0)));
+        assert_eq!(f.generation, 0);
+        assert!(f.hover.is_empty(), "{:?}", f.hover);
+    }
+
+    #[test]
     fn hover_names_block() {
-        let worker = spawn(&at(BLOCK, 0, 0));
+        // One step confirms the block.
+        let mut sim = Simulation::new(&at(BLOCK, 0, 0), ShapeCache::default(), EVICT_DELAY);
+        sim.step();
+        let worker = Worker::spawn(
+            sim,
+            Arc::new(RwLock::new(Catalogue::builtin())),
+            Box::new(|| {}),
+        );
         assert_eq!(frame_at(&worker, Some((0, 0))).hover, ["block"]);
         assert!(frame_at(&worker, Some((50, 50))).hover.is_empty());
     }
