@@ -1,6 +1,7 @@
 //! Shared core of the Game of Life observer (rule B3/S23, unbounded plane).
 
 pub mod engine;
+pub mod pattern;
 pub mod rle;
 pub mod rng;
 pub mod shape;
