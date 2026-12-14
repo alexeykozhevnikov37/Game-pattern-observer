@@ -33,6 +33,11 @@ pub fn parse(text: &str) -> Result<Rle, RleError> {
                 comments.push(comment.to_string());
             } else if line == "#C" {
                 comments.push(String::new());
+            } else if let Some(rule) = line.strip_prefix("#r")
+                && (rule.is_empty() || rule.starts_with(char::is_whitespace))
+            {
+                // XLife's rule line, in survival/birth order.
+                check_rule(rule.trim(), true)?;
             }
         } else if !line.is_empty() {
             if header_allowed && line.starts_with('x') {
@@ -124,8 +129,15 @@ fn check_header(line: &str) -> Result<(), RleError> {
     let Some(rule) = rule.trim_start().strip_prefix('=') else {
         return Err(syntax(format!("bad header line: {line}")));
     };
-    let rule = rule.trim();
-    if rule.eq_ignore_ascii_case("B3/S23") || rule.eq_ignore_ascii_case("Life") {
+    check_rule(rule.trim(), false)
+}
+
+/// Accepts B3/S23 as `B3/S23` or `Life`, and as `23/3` in an XLife `#r` line.
+fn check_rule(rule: &str, survival_first: bool) -> Result<(), RleError> {
+    if rule.eq_ignore_ascii_case("B3/S23")
+        || rule.eq_ignore_ascii_case("Life")
+        || (survival_first && rule == "23/3")
+    {
         Ok(())
     } else {
         Err(RleError::UnsupportedRule(rule.to_string()))
@@ -284,6 +296,21 @@ mod tests {
     fn rejects_other_rule() {
         for rule in ["B36/S23", "B3/S23:T100,100", "23/3"] {
             let text = format!("x = 1, y = 1, rule = {rule}\no!");
+            match parse(&text) {
+                Err(RleError::UnsupportedRule(r)) => assert_eq!(r, rule),
+                _ => panic!("{rule} was not rejected as a rule"),
+            }
+        }
+    }
+
+    #[test]
+    fn xlife_rule_line_is_checked() {
+        for rule in ["23/3", "B3/S23", "life", " 23/3 "] {
+            let text = format!("#r {rule}\nx = 1, y = 1\no!");
+            assert_eq!(cells_of(&text), [(0, 0)], "{rule}");
+        }
+        for rule in ["23/36", "3/23", "B36/S23"] {
+            let text = format!("#r {rule}\nx = 1, y = 1\no!");
             match parse(&text) {
                 Err(RleError::UnsupportedRule(r)) => assert_eq!(r, rule),
                 _ => panic!("{rule} was not rejected as a rule"),
