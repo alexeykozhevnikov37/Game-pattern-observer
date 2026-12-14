@@ -1,0 +1,959 @@
+//! The application: its states, toolbar and canvas.
+
+use std::fs;
+use std::sync::{Arc, PoisonError, RwLock};
+use std::time::Duration;
+
+use eframe::egui;
+use life_core::catalogue::{Catalogue, CatalogueError, display_name};
+use life_core::pattern::{Category, ShapeCache};
+use life_core::rle::RleError;
+use life_core::sim::{EVICT_DELAY, Outcome, Simulation};
+use life_core::soup::generate;
+use life_core::stats::read_soup;
+use life_core::{Cell, Universe};
+
+use crate::canvas;
+use crate::dialogs::{self, Choice, NewSimForm};
+use crate::render::render;
+use crate::view::View;
+use crate::worker::{Cmd, Frame, SPEEDS, Speed, ViewRequest, Worker};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum State {
+    Editing,
+    Running,
+    Paused,
+    Finished,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)] // Select, EditCells, NamePattern and Animate come with Tasks 16 and 18.
+pub enum Action {
+    NewSimulation,
+    Load,
+    Start,
+    Pause,
+    Resume,
+    Draw,
+    Select,
+    EditCells,
+    PanRightDrag,
+    NamePattern,
+    Animate,
+}
+
+/// Whether `action` can be taken in `state`.
+pub fn allowed(state: State, action: Action) -> bool {
+    use Action::*;
+    match action {
+        NewSimulation | Load => true,
+        Start | Draw | Select | EditCells => state == State::Editing,
+        Pause => state == State::Running,
+        Resume => state == State::Paused,
+        PanRightDrag => state != State::Editing,
+        NamePattern | Animate => state == State::Finished,
+    }
+}
+
+/// How often an unanswered worker is checked for having died.
+const DEATH_CHECK: Duration = Duration::from_millis(200);
+
+/// What a left-button drag does while editing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Draw,
+    Select,
+}
+
+/// What the toolbar asked for this frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Command {
+    New,
+    Load,
+    Start,
+    Pause,
+    Resume,
+}
+
+/// The simulation in each state.
+enum Sim {
+    /// Editing: cells only, nothing classified.
+    Editing(Universe),
+    /// Running or paused, on the worker thread.
+    Live(Worker),
+    /// Finished: the worker is gone and the UI thread owns the simulation.
+    Finished(Box<Simulation>),
+}
+
+pub struct App {
+    state: State,
+    sim: Sim,
+    /// The cells at Start, given back for editing if the worker dies.
+    start_cells: Vec<Cell>,
+    catalogue: Arc<RwLock<Catalogue>>,
+    /// False when the catalogue file could not be read: the builtin one, which
+    /// has no file, is used, and names would silently be lost.
+    #[allow(dead_code)] // Naming patterns comes with Task 18.
+    naming_enabled: bool,
+    view: View,
+    /// The view is to be fitted to the cells once the canvas size is known.
+    fit_pending: bool,
+    /// The canvas size in physical pixels, as of the last frame.
+    size: (usize, usize),
+    cursor: Option<Cell>,
+    texture: Option<egui::TextureHandle>,
+    /// The picture made on the UI thread (Editing, Finished) ...
+    rgba: Vec<u8>,
+    /// ... and the view and size it was made for; `None` once it is stale.
+    rendered: Option<(View, (usize, usize))>,
+    /// The last request sent to the worker.
+    requested: Option<ViewRequest>,
+    /// A request has been sent and not answered yet.
+    awaiting_frame: bool,
+    /// The newest frame from the worker, kept after it is gone.
+    frame: Option<Frame>,
+    /// The frame has not been drawn yet.
+    frame_is_new: bool,
+    /// History rows of every frame of this run, from generation 0.
+    #[allow(dead_code)] // The graph comes with Task 17.
+    history: Vec<[u64; 5]>,
+    /// Hover names in Finished, and the cell they are for.
+    hover: Vec<String>,
+    hover_at: Option<Cell>,
+    tool: Tool,
+    speed: Speed,
+    grid: bool,
+    form: NewSimForm,
+    form_open: bool,
+    form_error: Option<String>,
+    error: Option<String>,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext, catalogue: Result<Catalogue, CatalogueError>) -> App {
+        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+        App::with_catalogue(catalogue)
+    }
+
+    fn with_catalogue(catalogue: Result<Catalogue, CatalogueError>) -> App {
+        let (catalogue, error) = match catalogue {
+            Ok(c) => (c, None),
+            Err(e) => {
+                let message = format!(
+                    "The pattern catalogue {} could not be read: {}\n\n\
+                     The built-in catalogue is used instead. The file is left as it is, \
+                     and new names cannot be saved until it is repaired.",
+                    Catalogue::default_path().display(),
+                    describe_catalogue_error(&e)
+                );
+                (Catalogue::builtin(), Some(message))
+            }
+        };
+        App {
+            state: State::Editing,
+            sim: Sim::Editing(Universe::new()),
+            start_cells: Vec::new(),
+            catalogue: Arc::new(RwLock::new(catalogue)),
+            naming_enabled: error.is_none(),
+            view: View::fit(None, (1.0, 1.0)),
+            fit_pending: false,
+            size: (0, 0),
+            cursor: None,
+            texture: None,
+            rgba: Vec::new(),
+            rendered: None,
+            requested: None,
+            awaiting_frame: false,
+            frame: None,
+            frame_is_new: false,
+            history: Vec::new(),
+            hover: Vec::new(),
+            hover_at: None,
+            tool: Tool::Draw,
+            speed: SPEEDS[4],
+            grid: false,
+            form: NewSimForm::with_random_seed(),
+            form_open: true,
+            form_error: None,
+            error,
+        }
+    }
+
+    /// One frame of the whole window.
+    fn show(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+        }
+        self.poll_worker();
+        let command = egui::Panel::top("toolbar")
+            .show(ui, |ui| self.toolbar(ui))
+            .inner;
+        egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
+        self.dialogs(&ctx);
+        match command {
+            Some(Command::New) => self.form_open = true,
+            Some(Command::Load) => self.load(),
+            Some(Command::Start) => self.start(&ctx),
+            Some(Command::Pause) => self.pause(true),
+            Some(Command::Resume) => self.pause(false),
+            None => {}
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) -> Option<Command> {
+        let mut command = None;
+        let state = self.state;
+        let mut button = |ui: &mut egui::Ui, action, text, cmd| {
+            if ui
+                .add_enabled(allowed(state, action), egui::Button::new(text))
+                .clicked()
+            {
+                command = Some(cmd);
+            }
+        };
+        ui.horizontal(|ui| {
+            button(ui, Action::NewSimulation, "New simulation", Command::New);
+            button(ui, Action::Load, "Load", Command::Load);
+            ui.separator();
+            ui.add_enabled_ui(allowed(state, Action::Draw), |ui| {
+                ui.selectable_value(&mut self.tool, Tool::Draw, "Draw");
+                ui.selectable_value(&mut self.tool, Tool::Select, "Select");
+            });
+            ui.separator();
+            button(ui, Action::Start, "Start", Command::Start);
+            if state == State::Paused {
+                button(ui, Action::Resume, "Resume", Command::Resume);
+            } else {
+                button(ui, Action::Pause, "Pause", Command::Pause);
+            }
+            ui.separator();
+            ui.label("Speed");
+            let before = self.speed;
+            egui::ComboBox::from_id_salt("speed")
+                .selected_text(speed_label(self.speed))
+                .show_ui(ui, |ui| {
+                    for speed in SPEEDS {
+                        ui.selectable_value(&mut self.speed, speed, speed_label(speed));
+                    }
+                });
+            if self.speed != before
+                && let Sim::Live(worker) = &self.sim
+            {
+                worker.send(Cmd::SetSpeed(self.speed));
+            }
+            ui.checkbox(&mut self.grid, "Grid");
+            ui.separator();
+            let outcome = self.frame.as_ref().and_then(|f| f.outcome);
+            ui.label(status(state, outcome));
+            if let Some(f) = &self.frame {
+                ui.label(format!("Generation {}", f.generation));
+            }
+        });
+        command
+    }
+
+    fn canvas(&mut self, ui: &mut egui::Ui) {
+        let (bounds, live_hover) = match &self.sim {
+            Sim::Editing(u) => (u.bounds(), None),
+            Sim::Finished(sim) => (sim.universe.bounds(), None),
+            Sim::Live(_) => (
+                self.frame.as_ref().and_then(|f| f.bounds),
+                self.frame.as_ref().map(|f| f.hover.as_slice()),
+            ),
+        };
+        let key = (self.view, self.size);
+        let picture = match &self.sim {
+            Sim::Editing(u) if self.rendered != Some(key) => {
+                self.rendered = Some(key);
+                Some(draw(&mut self.rgba, u, &|_| None, &self.view, self.size))
+            }
+            Sim::Finished(sim) if self.rendered != Some(key) => {
+                self.rendered = Some(key);
+                let category = |c| Some(sim.classifier.category_at(c));
+                Some(draw(
+                    &mut self.rgba,
+                    &sim.universe,
+                    &category,
+                    &self.view,
+                    self.size,
+                ))
+            }
+            Sim::Live(_) if self.frame_is_new => {
+                self.frame_is_new = false;
+                self.frame.as_ref().map(|f| (f.rgba.as_slice(), f.size))
+            }
+            _ => None,
+        };
+        let hover = live_hover.unwrap_or(self.hover.as_slice());
+        let (_, out) = canvas::show(
+            ui,
+            &mut self.view,
+            &mut self.texture,
+            picture,
+            bounds,
+            self.grid,
+            allowed(self.state, Action::PanRightDrag),
+            hover,
+        );
+
+        self.size = out.size;
+        self.cursor = out.cursor_cell;
+        let size_px = (out.size.0 as f32, out.size.1 as f32);
+        if self.fit_pending && out.size.0 > 0 && out.size.1 > 0 {
+            self.view = View::fit(bounds, size_px);
+            self.fit_pending = false;
+        }
+        match &self.sim {
+            Sim::Editing(_) | Sim::Finished(_) => {
+                if self.rendered != Some((self.view, self.size)) {
+                    ui.ctx().request_repaint();
+                }
+            }
+            Sim::Live(worker) => {
+                let request = ViewRequest {
+                    view: self.view,
+                    size: self.size,
+                    cursor: self.cursor,
+                };
+                let changed = self.requested.is_none_or(|r| {
+                    (r.view, r.size, r.cursor) != (request.view, request.size, request.cursor)
+                });
+                if self.state == State::Running || changed {
+                    worker.send(Cmd::Request(request));
+                    self.requested = Some(request);
+                    self.awaiting_frame = true;
+                }
+                if self.awaiting_frame {
+                    // The worker asks for a repaint with each frame, unless it
+                    // has died: look again now and then to notice that.
+                    ui.ctx().request_repaint_after(DEATH_CHECK);
+                }
+            }
+        }
+        if let Sim::Finished(sim) = &self.sim
+            && self.hover_at != self.cursor
+        {
+            let catalogue = self
+                .catalogue
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.hover = self.cursor.map_or_else(Vec::new, |c| {
+                sim.classifier
+                    .objects_at(c)
+                    .iter()
+                    .map(|o| display_name(&catalogue, &o.pattern))
+                    .collect()
+            });
+            self.hover_at = self.cursor;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if self.form_open {
+            match dialogs::new_sim(ctx, &mut self.form, self.form_error.as_deref()) {
+                Some(Choice::Ok) => self.accept_form(),
+                Some(Choice::Cancel) => {
+                    self.form_open = false;
+                    self.form_error = None;
+                }
+                None => {}
+            }
+        }
+        if let Some(message) = &self.error
+            && dialogs::error(ctx, message)
+        {
+            self.error = None;
+        }
+    }
+
+    /// OK in the new simulation dialog.
+    fn accept_form(&mut self) {
+        match self.form.parse() {
+            Ok(spec) => {
+                self.form_open = false;
+                self.form_error = None;
+                self.set_editing(&generate(&spec));
+            }
+            Err(message) => self.form_error = Some(message),
+        }
+    }
+
+    fn load(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Life pattern (RLE)", &["rle"])
+            .pick_file()
+        else {
+            return;
+        };
+        let text = fs::read_to_string(&path).map_err(|e| e.to_string());
+        self.loaded(&path.display().to_string(), text);
+    }
+
+    /// Opens the text of a soup file, or reports why it cannot be opened and
+    /// leaves the current simulation as it is.
+    fn loaded(&mut self, name: &str, text: Result<String, String>) {
+        let soup = text.and_then(|t| read_soup(&t).map_err(describe_rle_error));
+        match soup {
+            Ok(soup) => self.set_editing(&soup.cells),
+            Err(reason) => self.error = Some(format!("Could not open {name}: {reason}")),
+        }
+    }
+
+    /// A fresh, unstarted simulation of `cells`, the view fitted to them.
+    fn set_editing(&mut self, cells: &[Cell]) {
+        if let Sim::Live(worker) = std::mem::replace(&mut self.sim, Sim::Editing(Universe::new())) {
+            // A dead worker has nothing left to give.
+            let _ = worker.finish();
+        }
+        self.sim = Sim::Editing(Universe::from_cells(cells.iter().copied()));
+        self.state = State::Editing;
+        self.fit_pending = true;
+        self.reset_run();
+    }
+
+    /// Forgets everything of the last run.
+    fn reset_run(&mut self) {
+        self.rendered = None;
+        self.requested = None;
+        self.awaiting_frame = false;
+        self.frame = None;
+        self.frame_is_new = false;
+        self.history.clear();
+        self.hover.clear();
+        self.hover_at = None;
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        let Sim::Editing(universe) = &self.sim else {
+            return;
+        };
+        let cells = universe.cells();
+        let sim = Simulation::new(&cells, ShapeCache::default(), EVICT_DELAY);
+        self.start_cells = cells;
+        let repaint_ctx = ctx.clone();
+        let worker = Worker::spawn(
+            sim,
+            Arc::clone(&self.catalogue),
+            Box::new(move || repaint_ctx.request_repaint()),
+        );
+        worker.send(Cmd::SetSpeed(self.speed));
+        worker.send(Cmd::Run);
+        self.sim = Sim::Live(worker);
+        self.state = State::Running;
+        self.reset_run();
+    }
+
+    fn pause(&mut self, pause: bool) {
+        if let Sim::Live(worker) = &self.sim {
+            worker.send(if pause { Cmd::Pause } else { Cmd::Run });
+            self.state = if pause { State::Paused } else { State::Running };
+        }
+    }
+
+    /// Takes the newest frame; ends the run on an outcome or a dead worker.
+    fn poll_worker(&mut self) {
+        let Sim::Live(worker) = &self.sim else {
+            return;
+        };
+        let (frame, dead) = (worker.latest_frame(), worker.is_dead());
+        if let Some(frame) = frame {
+            self.take_frame(frame);
+        }
+        let finished = self.frame.as_ref().is_some_and(|f| f.outcome.is_some());
+        if !finished && !dead {
+            return;
+        }
+        let Sim::Live(worker) = std::mem::replace(&mut self.sim, Sim::Editing(Universe::new()))
+        else {
+            unreachable!("checked above");
+        };
+        // Frames answered since: no history row may be lost.
+        if let Some(frame) = worker.latest_frame() {
+            self.take_frame(frame);
+        }
+        match worker.finish() {
+            Ok(sim) if finished => {
+                self.sim = Sim::Finished(Box::new(sim));
+                self.state = State::Finished;
+                self.rendered = None;
+                self.hover_at = None;
+            }
+            result => {
+                let reason = result
+                    .err()
+                    .unwrap_or_else(|| "it stopped early".to_string());
+                let cells = std::mem::take(&mut self.start_cells);
+                self.set_editing(&cells);
+                self.start_cells = cells;
+                self.error = Some(format!(
+                    "The simulation failed: {reason}\n\nThe starting cells are back for editing."
+                ));
+            }
+        }
+    }
+
+    fn take_frame(&mut self, mut frame: Frame) {
+        self.history.append(&mut frame.history);
+        self.frame = Some(frame);
+        self.frame_is_new = true;
+        self.awaiting_frame = false;
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+/// Renders `u` into `rgba`, resized to `size`, and returns the picture.
+fn draw<'a>(
+    rgba: &'a mut Vec<u8>,
+    u: &Universe,
+    category: &dyn Fn(Cell) -> Option<Category>,
+    view: &View,
+    size: (usize, usize),
+) -> (&'a [u8], (usize, usize)) {
+    rgba.resize(size.0 * size.1 * 4, 0);
+    render(u, category, view, size.0, size.1, rgba);
+    (rgba.as_slice(), size)
+}
+
+/// The state as the toolbar shows it.
+fn status(state: State, outcome: Option<Outcome>) -> &'static str {
+    match (state, outcome) {
+        (State::Editing, _) => "Editing",
+        (State::Running, _) => "Running",
+        (State::Paused, _) => "Paused",
+        (State::Finished, Some(Outcome::StepLimit)) => "Finished — step limit reached",
+        (State::Finished, _) => "Finished",
+    }
+}
+
+fn speed_label(speed: Speed) -> String {
+    match speed {
+        Speed::PerSecond(n) => format!("{n}/s"),
+        Speed::Instant => "Instant".to_string(),
+    }
+}
+
+fn describe_rle_error(e: RleError) -> String {
+    match e {
+        RleError::Syntax(message) => format!("it is not a readable RLE pattern ({message})"),
+        RleError::UnsupportedRule(rule) => {
+            format!("its rule is {rule}; only B3/S23 patterns can be opened")
+        }
+    }
+}
+
+fn describe_catalogue_error(e: &CatalogueError) -> String {
+    match e {
+        CatalogueError::Io(e) => e.to_string(),
+        CatalogueError::Corrupt(message) => message.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowed_table() {
+        use Action::*;
+        use State::*;
+        // Columns: Editing, Running, Paused, Finished.
+        let table = [
+            (NewSimulation, [true, true, true, true]),
+            (Load, [true, true, true, true]),
+            (Start, [true, false, false, false]),
+            (Pause, [false, true, false, false]),
+            (Resume, [false, false, true, false]),
+            (Draw, [true, false, false, false]),
+            (Select, [true, false, false, false]),
+            (EditCells, [true, false, false, false]),
+            (PanRightDrag, [false, true, true, true]),
+            (NamePattern, [false, false, false, true]),
+            (Animate, [false, false, false, true]),
+        ];
+        let mut cases = 0;
+        for (action, row) in table {
+            for (state, expected) in [Editing, Running, Paused, Finished].into_iter().zip(row) {
+                assert_eq!(allowed(state, action), expected, "{state:?} {action:?}");
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 44);
+    }
+
+    use std::time::Instant;
+
+    use eframe::egui::{Pos2, RawInput, Vec2};
+    use life_core::soup::Symmetry;
+
+    const BLOCK: [Cell; 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
+
+    fn app() -> App {
+        App::with_catalogue(Ok(Catalogue::builtin()))
+    }
+
+    /// One UI frame of an 800×600 window.
+    fn run_frame(ctx: &egui::Context, app: &mut App) {
+        run_frame_with(ctx, app, Vec::new());
+    }
+
+    fn run_frame_with(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) {
+        let input = RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(800.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| app.show(ui))
+            .drop_without_applying_deltas();
+    }
+
+    /// Runs frames until `done` holds.
+    fn run_until(ctx: &egui::Context, app: &mut App, done: impl Fn(&App) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(app) {
+            assert!(Instant::now() < deadline, "stuck in {:?}", app.state);
+            run_frame(ctx, app);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn population(app: &App) -> u64 {
+        match &app.sim {
+            Sim::Editing(u) => u.population(),
+            Sim::Finished(sim) => sim.universe.population(),
+            Sim::Live(_) => panic!("live"),
+        }
+    }
+
+    fn rect_form(m: &str, p: &str) -> NewSimForm {
+        NewSimForm {
+            template_kind: 0,
+            m: m.into(),
+            n: "100".into(),
+            r: "1".into(),
+            p: p.into(),
+            count: "1".into(),
+            symmetry: Symmetry::None,
+            seed: "7".into(),
+        }
+    }
+
+    #[test]
+    fn opens_editing_with_the_new_dialog() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        run_frame(&ctx, &mut app);
+        assert_eq!(app.state, State::Editing);
+        assert!(app.form_open);
+        assert_eq!(population(&app), 0);
+        assert!(app.error.is_none());
+        assert!(app.naming_enabled);
+    }
+
+    #[test]
+    fn form_ok_makes_an_editing_soup_and_fits_the_view() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        run_frame(&ctx, &mut app);
+        app.form = rect_form("100", "0.5");
+        app.accept_form();
+        let expected = generate(&app.form.parse().unwrap());
+        assert!(!app.form_open);
+        assert_eq!(app.state, State::Editing);
+        assert_eq!(population(&app), expected.len() as u64);
+        run_frame(&ctx, &mut app);
+        run_frame(&ctx, &mut app);
+        assert!(app.size.0 > 0 && app.size.1 > 0, "{:?}", app.size);
+        let Sim::Editing(u) = &app.sim else { panic!() };
+        let size_px = (app.size.0 as f32, app.size.1 as f32);
+        assert_eq!(app.view, View::fit(u.bounds(), size_px));
+        // The picture is white on black: nothing is classified before Start.
+        assert_eq!(app.rendered, Some((app.view, app.size)));
+        assert!(app.rgba.chunks(4).any(|p| p == crate::render::WHITE));
+        assert!(
+            app.rgba
+                .chunks(4)
+                .all(|p| p == crate::render::WHITE || p == crate::render::BLACK)
+        );
+    }
+
+    #[test]
+    fn invalid_form_keeps_the_dialog_open() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        run_frame(&ctx, &mut app);
+        app.form = rect_form("0", "0.5");
+        app.accept_form();
+        assert!(app.form_open);
+        let message = app.form_error.clone().expect("a message");
+        assert!(message.starts_with("m "), "{message}");
+        run_frame(&ctx, &mut app);
+        assert!(app.form_open);
+    }
+
+    #[test]
+    fn block_runs_to_finished() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        app.form_open = false;
+        app.set_editing(&BLOCK);
+        run_frame(&ctx, &mut app);
+        app.start(&ctx);
+        assert_eq!(app.state, State::Running);
+        run_until(&ctx, &mut app, |a| a.state == State::Finished);
+        let frame = app.frame.as_ref().expect("a frame");
+        assert_eq!(frame.outcome, Some(Outcome::Settled));
+        assert_eq!(status(app.state, frame.outcome), "Finished");
+        assert_eq!(app.history.len() as u64, frame.generation + 1);
+        assert_eq!(population(&app), 4);
+        // Rendered on the UI thread now, in the still life grey.
+        run_frame(&ctx, &mut app);
+        assert!(app.rgba.chunks(4).any(|p| p == crate::render::GREY));
+    }
+
+    #[test]
+    fn hover_names_a_block_when_finished() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        app.form_open = false;
+        app.set_editing(&BLOCK);
+        run_frame(&ctx, &mut app);
+        app.start(&ctx);
+        run_until(&ctx, &mut app, |a| a.state == State::Finished);
+        assert!(app.hover.is_empty());
+        // The fitted block fills the middle of the canvas, below the toolbar.
+        let middle = egui::Event::PointerMoved(Pos2::new(400.0, 320.0));
+        run_frame_with(&ctx, &mut app, vec![middle]);
+        assert!(
+            app.cursor.is_some_and(|c| BLOCK.contains(&c)),
+            "{:?}",
+            app.cursor
+        );
+        assert_eq!(app.hover, ["block"]);
+        let corner = egui::Event::PointerMoved(Pos2::new(5.0, 590.0));
+        run_frame_with(&ctx, &mut app, vec![corner]);
+        assert!(app.hover.is_empty());
+    }
+
+    #[test]
+    fn hover_names_a_block_while_paused() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        app.form_open = false;
+        app.set_editing(&BLOCK);
+        run_frame(&ctx, &mut app);
+        app.start(&ctx);
+        app.pause(true);
+        let middle = egui::Event::PointerMoved(Pos2::new(400.0, 320.0));
+        run_frame_with(&ctx, &mut app, vec![middle]);
+        run_until(&ctx, &mut app, |a| {
+            a.frame.as_ref().is_some_and(|f| !f.hover.is_empty())
+        });
+        assert_eq!(app.frame.as_ref().unwrap().hover, ["block"]);
+    }
+
+    #[test]
+    fn wheel_zooms_at_the_pointer() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        app.form = rect_form("100", "0.5");
+        app.accept_form();
+        run_frame(&ctx, &mut app);
+        let before = app.view.px_per_cell;
+        let wheel = |y| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let pointer = egui::Event::PointerMoved(Pos2::new(400.0, 320.0));
+        run_frame_with(&ctx, &mut app, vec![pointer, wheel(1.0)]);
+        assert!((app.view.px_per_cell / before - 1.25).abs() < 1e-9);
+        // Out to the limit: the whole soup in one pixel.
+        for _ in 0..60 {
+            run_frame_with(&ctx, &mut app, vec![wheel(-1.0)]);
+        }
+        let Sim::Editing(u) = &app.sim else { panic!() };
+        let size_px = (app.size.0 as f32, app.size.1 as f32);
+        assert_eq!(app.view.px_per_cell, View::limits(size_px, u.bounds()).0);
+    }
+
+    #[test]
+    fn empty_soup_finishes() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        app.form = rect_form("10", "0");
+        app.accept_form();
+        assert_eq!(population(&app), 0);
+        run_frame(&ctx, &mut app);
+        app.start(&ctx);
+        run_until(&ctx, &mut app, |a| a.state == State::Finished);
+        assert_eq!(app.frame.as_ref().map(|f| f.generation), Some(0));
+    }
+
+    #[test]
+    fn pause_and_resume() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        app.form = rect_form("100", "0.5");
+        app.accept_form();
+        run_frame(&ctx, &mut app);
+        app.start(&ctx);
+        run_until(&ctx, &mut app, |a| {
+            a.frame.as_ref().is_some_and(|f| f.generation > 0)
+        });
+        app.pause(true);
+        assert_eq!(app.state, State::Paused);
+        assert!(allowed(app.state, Action::Resume));
+        // The answer to the last request may still be on its way.
+        std::thread::sleep(Duration::from_millis(100));
+        run_frame(&ctx, &mut app);
+        let paused_at = app.frame.as_ref().unwrap().generation;
+        std::thread::sleep(Duration::from_millis(200));
+        app.view.pan_px((1.0, 0.0));
+        run_until(&ctx, &mut app, |a| !a.awaiting_frame);
+        assert_eq!(app.frame.as_ref().unwrap().generation, paused_at);
+        app.pause(false);
+        assert_eq!(app.state, State::Running);
+        run_until(&ctx, &mut app, |a| {
+            a.frame.as_ref().unwrap().generation > paused_at
+        });
+    }
+
+    #[test]
+    fn paused_and_unchanged_sends_no_request() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        app.set_editing(&BLOCK);
+        app.form_open = false;
+        run_frame(&ctx, &mut app);
+        app.start(&ctx);
+        app.pause(true);
+        run_until(&ctx, &mut app, |a| a.frame.is_some() && !a.awaiting_frame);
+        let requested = app.requested;
+        run_frame(&ctx, &mut app);
+        run_frame(&ctx, &mut app);
+        assert!(!app.awaiting_frame);
+        assert_eq!(app.requested.map(|r| r.view), requested.map(|r| r.view));
+    }
+
+    #[test]
+    fn load_reads_rle_into_editing() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        run_frame(&ctx, &mut app);
+        app.loaded(
+            "block.rle",
+            Ok("x = 2, y = 2, rule = B3/S23\n2o$2o!\n".into()),
+        );
+        assert!(app.error.is_none());
+        assert_eq!(app.state, State::Editing);
+        assert_eq!(population(&app), 4);
+        app.loaded("empty.rle", Ok("x = 0, y = 0, rule = B3/S23\n!\n".into()));
+        assert!(app.error.is_none());
+        assert_eq!(population(&app), 0);
+    }
+
+    #[test]
+    fn failed_load_leaves_a_running_simulation_alone() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        app.form = rect_form("100", "0.5");
+        app.accept_form();
+        run_frame(&ctx, &mut app);
+        app.start(&ctx);
+        run_until(&ctx, &mut app, |a| a.frame.is_some());
+        for (name, text) in [
+            ("notes.txt", Ok("just some text".to_string())),
+            (
+                "other.rle",
+                Ok("x = 1, y = 1, rule = B36/S23\no!".to_string()),
+            ),
+            ("gone.rle", Err("file not found".to_string())),
+        ] {
+            app.error = None;
+            app.loaded(name, text);
+            let message = app.error.clone().expect("an error");
+            assert!(
+                message.starts_with(&format!("Could not open {name}: ")),
+                "{message}"
+            );
+            assert_eq!(app.state, State::Running);
+            assert!(matches!(app.sim, Sim::Live(_)));
+        }
+        let before = app.frame.as_ref().unwrap().generation;
+        run_until(&ctx, &mut app, |a| {
+            a.frame.as_ref().unwrap().generation > before
+        });
+    }
+
+    #[test]
+    fn new_simulation_replaces_a_running_one() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        app.set_editing(&BLOCK);
+        run_frame(&ctx, &mut app);
+        app.start(&ctx);
+        app.form = rect_form("10", "0.5");
+        app.accept_form();
+        assert_eq!(app.state, State::Editing);
+        assert!(matches!(app.sim, Sim::Editing(_)));
+        assert!(app.frame.is_none() && app.history.is_empty());
+    }
+
+    #[test]
+    fn corrupt_catalogue_is_reported_and_naming_disabled() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_catalogue(Err(CatalogueError::Corrupt(
+            "expected value at line 1".into(),
+        )));
+        run_frame(&ctx, &mut app);
+        let message = app.error.clone().expect("an error");
+        let path = Catalogue::default_path().display().to_string();
+        assert!(message.contains(&path), "{message}");
+        assert!(message.contains("expected value at line 1"), "{message}");
+        assert!(!app.naming_enabled);
+        assert!(
+            app.catalogue
+                .read()
+                .unwrap()
+                .name_of(&life_core::pattern::PatternKey::from_rle("2o$2o!").unwrap())
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn dead_worker_gives_the_cells_back() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        app.form_open = false;
+        app.set_editing(&BLOCK);
+        run_frame(&ctx, &mut app);
+        let sim = Simulation::new(&BLOCK, ShapeCache::default(), EVICT_DELAY);
+        let worker = Worker::spawn(sim, Arc::clone(&app.catalogue), Box::new(|| panic!("boom")));
+        app.start_cells = BLOCK.to_vec();
+        app.sim = Sim::Live(worker);
+        app.state = State::Paused;
+        app.view.pan_px((1.0, 0.0));
+        run_until(&ctx, &mut app, |a| a.state == State::Editing);
+        let message = app.error.clone().expect("an error");
+        assert!(message.contains("boom"), "{message}");
+        assert_eq!(population(&app), 4);
+    }
+
+    #[test]
+    fn status_names_the_step_limit() {
+        assert_eq!(
+            status(State::Finished, Some(Outcome::StepLimit)),
+            "Finished — step limit reached"
+        );
+        assert_eq!(status(State::Paused, None), "Paused");
+    }
+
+    #[test]
+    fn speed_labels() {
+        let labels: Vec<String> = SPEEDS.iter().map(|&s| speed_label(s)).collect();
+        assert_eq!(labels[0], "1/s");
+        assert_eq!(labels[8], "Instant");
+        assert_eq!(app().speed, Speed::PerSecond(30));
+    }
+}

@@ -1,18 +1,26 @@
-// Nothing but the tests uses these yet; the app and canvas will.
-#[allow(dead_code)]
+mod app;
+mod canvas;
+mod dialogs;
 mod render;
-#[allow(dead_code)]
 mod view;
-#[allow(dead_code)]
 mod worker;
 
-// For the file dialogs.
-use rfd as _;
+use eframe::egui;
+use life_core::catalogue::Catalogue;
+
+use crate::app::App;
 
 fn main() -> eframe::Result {
-    eframe::run_ui_native(
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_fullscreen(true),
+        ..Default::default()
+    };
+    eframe::run_native(
         "Game of Life Observer",
-        eframe::NativeOptions::default(),
-        |_ui, _frame| {},
+        options,
+        Box::new(|cc| {
+            let catalogue = Catalogue::load_or_init(&Catalogue::default_path());
+            Ok(Box::new(App::new(cc, catalogue)))
+        }),
     )
 }

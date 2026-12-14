@@ -74,11 +74,14 @@ pub struct Frame {
     pub rgba: Vec<u8>,
     pub size: (usize, usize),
     pub generation: u64,
+    #[allow(dead_code)] // The statistics panel comes with Task 17.
     pub counts: Counts,
     pub bounds: Option<Rect>,
     /// Evicted ships per type, by display name.
+    #[allow(dead_code)] // Task 17.
     pub evicted: Vec<(String, u64)>,
     /// The census, evicted ships included, by count descending, then name.
+    #[allow(dead_code)] // Task 17.
     pub ranked: Vec<RankRow>,
     /// Display names of the objects whose boundary contains the cursor cell.
     pub hover: Vec<String>,
@@ -136,9 +139,33 @@ impl Worker {
     }
 
     /// Ends the thread and gives the simulation back.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the thread panicked; the app uses [`Worker::finish`].
+    #[allow(dead_code)] // Only the tests stop a worker that cannot have died.
     pub fn stop(self) -> Simulation {
+        self.finish()
+            .unwrap_or_else(|message| panic!("the simulation thread panicked: {message}"))
+    }
+
+    /// Whether the thread has ended without being told to, which means it
+    /// panicked: it then answers nothing any more.
+    pub fn is_dead(&self) -> bool {
+        self.thread.is_finished()
+    }
+
+    /// Ends the thread and gives the simulation back, or the panic message
+    /// of a thread that died.
+    pub fn finish(self) -> Result<Simulation, String> {
         self.send(Cmd::Stop);
-        self.thread.join().expect("the simulation thread panicked")
+        self.thread.join().map_err(|payload| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown error".to_string())
+        })
     }
 }
 
@@ -630,5 +657,31 @@ mod tests {
         // Never more than one per elapsed second, however late this thread is.
         let most = start.elapsed().as_secs();
         assert!((2..=most).contains(&generation), "{generation} of {most}");
+    }
+
+    #[test]
+    fn dead_worker_is_noticed() {
+        let worker = Worker::spawn(
+            Simulation::new(&at(BLOCK, 0, 0), ShapeCache::default(), EVICT_DELAY),
+            Arc::new(RwLock::new(Catalogue::builtin())),
+            Box::new(|| panic!("boom")),
+        );
+        assert!(!worker.is_dead());
+        worker.send(request(None));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !worker.is_dead() {
+            assert!(Instant::now() < deadline, "still alive");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let message = worker.finish().err().expect("the thread panicked");
+        assert!(message.contains("boom"), "{message}");
+    }
+
+    #[test]
+    fn finish_returns_simulation() {
+        let worker = spawn(&at(BLOCK, 0, 0));
+        let f = finish(&worker);
+        let sim = worker.finish().expect("alive");
+        assert_eq!(sim.universe.generation(), f.generation);
     }
 }
