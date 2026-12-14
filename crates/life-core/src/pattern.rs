@@ -195,6 +195,12 @@ impl ShapeCache {
     pub fn is_empty(&self) -> bool {
         self.verdicts.is_empty()
     }
+
+    /// Number of remembered shapes with more than `n` cells.
+    #[cfg(test)]
+    pub(crate) fn count_larger_than(&self, n: usize) -> usize {
+        self.verdicts.keys().filter(|shape| shape.len() > n).count()
+    }
 }
 
 #[cfg(test)]
