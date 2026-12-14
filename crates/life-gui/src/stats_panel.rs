@@ -17,7 +17,6 @@ pub const GRAPH_HEIGHT: f32 = 160.0;
 pub enum PanelEvent {
     None,
     /// A row of the pattern list was clicked.
-    #[allow(dead_code)] // Naming the picked pattern comes with Task 18.
     PickPattern(PatternKey),
 }
 

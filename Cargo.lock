@@ -1933,6 +1933,7 @@ dependencies = [
  "eframe",
  "life-core",
  "rfd",
+ "tempfile",
 ]
 
 [[package]]

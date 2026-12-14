@@ -30,6 +30,9 @@ pub struct CanvasOutput {
     /// The left or right button, if it is down on the canvas or has just
     /// been let go.
     pub press: Option<Press>,
+    /// The cell the left button was clicked on: pressed and let go without
+    /// being dragged.
+    pub click: Option<Cell>,
 }
 
 /// Shows the canvas over the rest of `ui`. `frame_rgba` is a new picture to
@@ -141,6 +144,11 @@ pub fn show(
             })
         });
 
+    let click = response
+        .clicked_by(PointerButton::Primary)
+        .then(|| response.interact_pointer_pos())
+        .flatten()
+        .map(cell);
     let cursor_cell = response
         .hover_pos()
         .map(|p| view.cell_at(size_px, to_px(p)));
@@ -153,6 +161,7 @@ pub fn show(
         cursor_cell,
         size,
         press,
+        click,
     };
     (response, out)
 }

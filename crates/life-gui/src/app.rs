@@ -1,12 +1,12 @@
 //! The application: its states, toolbar and canvas.
 
 use std::fs;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
 use eframe::egui;
 use life_core::catalogue::{Catalogue, CatalogueError, display_name};
-use life_core::pattern::{Category, ShapeCache};
+use life_core::pattern::{Category, PatternKey, Periodic, ShapeCache};
 use life_core::rle::RleError;
 use life_core::sim::{EVICT_DELAY, Outcome, Simulation};
 use life_core::soup::generate;
@@ -14,13 +14,15 @@ use life_core::stats::read_soup;
 use life_core::{Cell, Universe};
 
 use crate::canvas;
-use crate::dialogs::{self, Choice, NewSimForm};
+use crate::dialogs::{self, Choice, NewSimForm, PatternChoice, PatternDialog};
 use crate::edit::{Editor, Press, Tool};
 use crate::graph::History;
 use crate::render::render;
-use crate::stats_panel;
+use crate::stats_panel::{self, PanelEvent};
 use crate::view::View;
-use crate::worker::{Cmd, Frame, SPEEDS, Speed, ViewRequest, Worker};
+use crate::worker::{
+    Cmd, Frame, SPEEDS, Speed, ViewRequest, Worker, evicted_names, pattern_of, rank,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
@@ -31,7 +33,6 @@ pub enum State {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(dead_code)] // NamePattern and Animate come with Task 18.
 pub enum Action {
     NewSimulation,
     Load,
@@ -93,7 +94,6 @@ pub struct App {
     catalogue: Arc<RwLock<Catalogue>>,
     /// False when the catalogue file could not be read: the builtin one, which
     /// has no file, is used, and names would silently be lost.
-    #[allow(dead_code)] // Naming patterns comes with Task 18.
     naming_enabled: bool,
     view: View,
     /// The view is to be fitted to the cells once the canvas size is known.
@@ -127,6 +127,10 @@ pub struct App {
     form_open: bool,
     form_error: Option<String>,
     error: Option<String>,
+    /// The window on a pattern of the finished run ...
+    pattern_dialog: Option<PatternDialog>,
+    /// ... or the patterns under a click, one of which is to be chosen.
+    chooser: Option<Vec<Arc<Periodic>>>,
 }
 
 impl App {
@@ -177,6 +181,8 @@ impl App {
             form_open: true,
             form_error: None,
             error,
+            pattern_dialog: None,
+            chooser: None,
         }
     }
 
@@ -191,9 +197,13 @@ impl App {
         let command = egui::Panel::top("toolbar")
             .show(ui, |ui| self.toolbar(ui))
             .inner;
-        egui::Panel::left("statistics")
+        let picked = egui::Panel::left("statistics")
             .exact_size(PANEL_WIDTH)
-            .show(ui, |ui| self.statistics(ui));
+            .show(ui, |ui| self.statistics(ui))
+            .inner;
+        if let PanelEvent::PickPattern(key) = picked {
+            self.open_pattern(key);
+        }
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
         self.dialogs(&ctx);
         match command {
@@ -258,13 +268,12 @@ impl App {
         command
     }
 
-    fn statistics(&self, ui: &mut egui::Ui) {
+    fn statistics(&self, ui: &mut egui::Ui) -> PanelEvent {
         let frame = self.frame.as_ref();
         let finished = frame
             .and_then(|f| f.outcome)
             .filter(|_| self.state == State::Finished);
-        // Naming a picked pattern comes with Task 18.
-        let _ = stats_panel::show(ui, frame, &self.history, finished);
+        stats_panel::show(ui, frame, &self.history, finished)
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
@@ -315,6 +324,9 @@ impl App {
         self.size = out.size;
         self.cursor = out.cursor_cell;
         self.edit(ui.ctx(), out.press);
+        if let Some(cell) = out.click {
+            self.pick_at(cell);
+        }
         let size_px = (out.size.0 as f32, out.size.1 as f32);
         if self.fit_pending && out.size.0 > 0 && out.size.1 > 0 {
             self.view = View::fit(bounds, size_px);
@@ -350,10 +362,7 @@ impl App {
         if let Sim::Finished(sim) = &self.sim
             && self.hover_at != self.cursor
         {
-            let catalogue = self
-                .catalogue
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
+            let catalogue = read(&self.catalogue);
             self.hover = self.cursor.map_or_else(Vec::new, |c| {
                 sim.classifier
                     .objects_at(c)
@@ -428,11 +437,118 @@ impl App {
                 None => {}
             }
         }
+        self.pattern_window(ctx);
+        self.pattern_chooser(ctx);
         if let Some(message) = &self.error
             && dialogs::error(ctx, message)
         {
             self.error = None;
         }
+    }
+
+    /// Opens the window on a pattern of the ranked list.
+    fn open_pattern(&mut self, key: PatternKey) {
+        if let Sim::Finished(sim) = &self.sim
+            && allowed(self.state, Action::NamePattern)
+        {
+            // The pattern may have been evicted from the plane.
+            let pattern = pattern_of(&sim.classifier, &key);
+            self.pick(pattern);
+        }
+    }
+
+    /// Opens the window on the pattern at `cell`, asking which one if the
+    /// cell is inside several boundaries.
+    fn pick_at(&mut self, cell: Cell) {
+        let Sim::Finished(sim) = &self.sim else {
+            return;
+        };
+        if !allowed(self.state, Action::NamePattern) {
+            return;
+        }
+        let mut patterns: Vec<_> = sim
+            .classifier
+            .objects_at(cell)
+            .iter()
+            .map(|o| Arc::clone(&o.pattern))
+            .collect();
+        match patterns.len() {
+            0 => {}
+            1 => {
+                let pattern = patterns.remove(0);
+                self.pick(pattern);
+            }
+            _ => self.chooser = Some(patterns),
+        }
+    }
+
+    fn pick(&mut self, pattern: Arc<Periodic>) {
+        self.chooser = None;
+        self.pattern_dialog = Some(PatternDialog::new(pattern));
+    }
+
+    fn pattern_window(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &mut self.pattern_dialog else {
+            return;
+        };
+        let catalogue = read(&self.catalogue);
+        let title = display_name(&catalogue, &dialog.pattern);
+        let unnamed = dialog.can_name(&catalogue);
+        drop(catalogue);
+        let animate = allowed(self.state, Action::Animate);
+        let naming = self.naming_enabled;
+        match dialogs::pattern(ctx, dialog, &title, unnamed, naming, animate) {
+            Some(PatternChoice::Save) => {
+                let mut catalogue = self
+                    .catalogue
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let saved = dialog.submit(&mut catalogue);
+                drop(catalogue);
+                if saved {
+                    self.refresh_names();
+                }
+                // Show the new name, or what was wrong with it.
+                ctx.request_repaint();
+            }
+            Some(PatternChoice::Close) => self.pattern_dialog = None,
+            None => {}
+        }
+    }
+
+    fn pattern_chooser(&mut self, ctx: &egui::Context) {
+        let Some(patterns) = &self.chooser else {
+            return;
+        };
+        let catalogue = read(&self.catalogue);
+        let names: Vec<String> = patterns
+            .iter()
+            .map(|p| display_name(&catalogue, p))
+            .collect();
+        drop(catalogue);
+        match dialogs::chooser(ctx, &names) {
+            Some(Some(i)) => {
+                let pattern = Arc::clone(&patterns[i]);
+                self.pick(pattern);
+                // Its window is shown by the next frame.
+                ctx.request_repaint();
+            }
+            Some(None) => self.chooser = None,
+            None => {}
+        }
+    }
+
+    /// Brings the names of a finished run up to date with the catalogue: the
+    /// worker that made the lists is gone.
+    fn refresh_names(&mut self) {
+        let (Sim::Finished(sim), Some(frame)) = (&self.sim, &mut self.frame) else {
+            return;
+        };
+        let catalogue = read(&self.catalogue);
+        frame.ranked = rank(&sim.classifier.census(), &sim.classifier, &catalogue);
+        frame.evicted = evicted_names(&sim.classifier, &catalogue);
+        self.hover.clear();
+        self.hover_at = None;
     }
 
     /// OK in the new simulation dialog.
@@ -491,6 +607,8 @@ impl App {
         self.editor.clear();
         self.hover.clear();
         self.hover_at = None;
+        self.pattern_dialog = None;
+        self.chooser = None;
     }
 
     fn start(&mut self, ctx: &egui::Context) {
@@ -577,6 +695,12 @@ impl eframe::App for App {
     }
 }
 
+/// The catalogue, for reading. A panic elsewhere leaves it usable: a failed
+/// change is rolled back before anything can panic.
+fn read(catalogue: &RwLock<Catalogue>) -> RwLockReadGuard<'_, Catalogue> {
+    catalogue.read().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Renders `u` into `rgba`, resized to `size`, and returns the picture.
 fn draw<'a>(
     rgba: &'a mut Vec<u8>,
@@ -659,8 +783,10 @@ mod tests {
 
     use std::time::Instant;
 
+    use crate::dialogs::NAMING_DISABLED;
     use eframe::egui::{Pos2, RawInput, Vec2};
     use life_core::Rect;
+    use life_core::shape::translate;
     use life_core::soup::Symmetry;
 
     const BLOCK: [Cell; 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
@@ -1360,6 +1486,362 @@ mod tests {
         drag(&ctx, &mut app, Primary, FROM, TO);
         run_frame_with(&ctx, &mut app, vec![egui::Event::Paste(GLIDER_RLE.into())]);
         assert_eq!(population(&app), 4);
+    }
+
+    /// Kok's galaxy, period 8, not in the builtin catalogue.
+    const GALAXY: &str = "6ob2o$6ob2o$7b2o$2o5b2o$2o5b2o$2o5b2o$2o$2ob6o$2ob6o!";
+    const BLOCK_RLE: &str = "2o$2o!";
+    const PENTADECATHLON: &str = "bo$bo$obo$bo$bo$bo$bo$obo$bo$bo!";
+    /// A very long barge: a still life whose box has empty corners.
+    const BARGE: &str = "bo4b$obo3b$bobo2b$2bobob$3bobo$4bob!";
+
+    fn at(rle: &str, x: i32, y: i32) -> Vec<Cell> {
+        translate(&life_core::rle::parse(rle).unwrap().cells, (x, y))
+    }
+
+    /// `app` run to the end on `cells`, and laid out.
+    fn finish(mut app: App, cells: &[Cell]) -> (egui::Context, App) {
+        let ctx = egui::Context::default();
+        app.form_open = false;
+        app.set_editing(cells);
+        for _ in 0..3 {
+            run_frame(&ctx, &mut app);
+        }
+        app.start(&ctx);
+        app.speed = Speed::Instant;
+        let Sim::Live(worker) = &app.sim else {
+            panic!()
+        };
+        worker.send(Cmd::SetSpeed(Speed::Instant));
+        run_until(&ctx, &mut app, |a| a.state == State::Finished);
+        for _ in 0..3 {
+            run_frame(&ctx, &mut app);
+        }
+        (ctx, app)
+    }
+
+    /// Where the middle of `cell` shows.
+    fn pos_of(app: &App, cell: Cell) -> Pos2 {
+        let size = (app.size.0 as f32, app.size.1 as f32);
+        let (x, y) = app.view.cell_origin_px(size, cell);
+        let half = app.view.px_per_cell as f32 / 2.0;
+        // The canvas is the bottom right of the window.
+        let s = screen().max;
+        Pos2::new(s.x - size.0 + x + half, s.y - size.1 + y + half)
+    }
+
+    fn click(ctx: &egui::Context, app: &mut App, pos: Pos2) {
+        run_frame_with(ctx, app, vec![egui::Event::PointerMoved(pos)]);
+        run_frame_with(ctx, app, vec![button(pos, Primary, true)]);
+        run_frame_with(ctx, app, vec![button(pos, Primary, false)]);
+        // Let a dialog that has just opened or closed be laid out.
+        for _ in 0..2 {
+            run_frame(ctx, app);
+        }
+    }
+
+    /// Every text one more frame paints, with where it is.
+    fn all_texts(ctx: &egui::Context, app: &mut App) -> Vec<(String, Pos2)> {
+        let input = RawInput {
+            screen_rect: Some(screen()),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| app.show(ui));
+        let texts = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos)),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    fn shown(ctx: &egui::Context, app: &mut App, text: &str) -> bool {
+        all_texts(ctx, app).iter().any(|t| t.0 == text)
+    }
+
+    /// Clicks the text `wanted`: the last painted, so that of the top layer.
+    fn click_text(ctx: &egui::Context, app: &mut App, wanted: &str) {
+        let texts = all_texts(ctx, app);
+        let (_, pos) = texts
+            .iter()
+            .rev()
+            .find(|t| t.0 == wanted)
+            .unwrap_or_else(|| panic!("no {wanted:?} in {texts:?}"));
+        click(ctx, app, *pos + Vec2::new(3.0, 3.0));
+    }
+
+    fn picked(app: &App) -> Option<&PatternKey> {
+        app.pattern_dialog.as_ref().map(|d| &d.pattern.key)
+    }
+
+    fn key(rle: &str) -> PatternKey {
+        PatternKey::from_rle(rle).unwrap()
+    }
+
+    /// A catalogue saved in a temporary directory, and an app using it.
+    fn saved_app() -> (tempfile::TempDir, std::path::PathBuf, App) {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("catalogue.json");
+        let app = App::with_catalogue(Catalogue::load_or_init(&path));
+        (dir, path, app)
+    }
+
+    #[test]
+    fn a_click_on_a_finished_pattern_opens_its_window() {
+        let (ctx, mut app) = finish(app(), &BLOCK);
+        let beside = pos_of(&app, (0, 0)) + Vec2::new(350.0, 0.0);
+        click(&ctx, &mut app, beside);
+        assert!(picked(&app).is_none() && app.chooser.is_none());
+        let at = pos_of(&app, (0, 0));
+        click(&ctx, &mut app, at);
+        assert_eq!(picked(&app), Some(&key("2o$2o!")));
+        for text in ["block", "Still life", "Close"] {
+            assert!(shown(&ctx, &mut app, text), "{text}");
+        }
+        assert!(!shown(&ctx, &mut app, "Save"), "block has a name");
+        click_text(&ctx, &mut app, "Close");
+        assert!(picked(&app).is_none());
+    }
+
+    #[test]
+    fn a_drag_on_a_finished_pattern_opens_nothing() {
+        let (ctx, mut app) = finish(app(), &BLOCK);
+        let away = Vec2::new(60.0, 40.0);
+        // Pan buttons, clicked or dragged; a pan ends over the pattern too.
+        for by in [Middle, Secondary] {
+            for by_how_far in [Vec2::ZERO, away] {
+                let from = pos_of(&app, (0, 0));
+                drag(&ctx, &mut app, by, from, from + by_how_far);
+                assert!(picked(&app).is_none(), "{by:?} {by_how_far:?}");
+            }
+        }
+        // A left drag, ending on the pattern, is no click either.
+        let on = pos_of(&app, (0, 0));
+        drag(&ctx, &mut app, Primary, on + away, on);
+        assert!(picked(&app).is_none());
+        click(&ctx, &mut app, on);
+        assert!(picked(&app).is_some());
+    }
+
+    #[test]
+    fn several_boundaries_give_a_chooser() {
+        let mut cells = at(BARGE, 0, 0);
+        cells.extend(at(BARGE, 4, -4));
+        let (ctx, mut app) = finish(app(), &cells);
+        let shared = pos_of(&app, (4, 0));
+        click(&ctx, &mut app, shared);
+        assert!(picked(&app).is_none());
+        assert_eq!(app.chooser.as_ref().map(Vec::len), Some(2));
+        let name = app.frame.as_ref().unwrap().ranked[0].name.clone();
+        assert!(shown(&ctx, &mut app, "Which pattern?"));
+        click_text(&ctx, &mut app, &name);
+        assert!(app.chooser.is_none());
+        assert_eq!(picked(&app), Some(&key(BARGE)));
+    }
+
+    #[test]
+    fn naming_a_listed_pattern_updates_the_window_the_list_and_the_hover() {
+        let (_dir, path, app) = saved_app();
+        let (ctx, mut app) = finish(app, &at(GALAXY, 0, 0));
+        let label = app.frame.as_ref().unwrap().ranked[0].name.clone();
+        assert!(label.starts_with("unknown osc-"), "{label}");
+        click_text(&ctx, &mut app, &label);
+        assert_eq!(picked(&app), Some(&key(GALAXY)));
+        assert!(shown(&ctx, &mut app, "Oscillator"));
+        click_text(&ctx, &mut app, "Save");
+        let error = app.pattern_dialog.as_ref().unwrap().error.clone();
+        assert_eq!(error.as_deref(), Some("Enter a name."));
+        assert!(shown(&ctx, &mut app, "Enter a name."));
+        app.pattern_dialog.as_mut().unwrap().name_input = "galaxy".into();
+        click_text(&ctx, &mut app, "Save");
+        let texts = all_texts(&ctx, &mut app);
+        let count = |wanted: &str| texts.iter().filter(|t| t.0 == wanted).count();
+        // The list row and the window's heading.
+        assert_eq!(count("galaxy"), 2, "{texts:?}");
+        assert_eq!(count(&label), 0, "{texts:?}");
+        assert_eq!(count("Save"), 0, "{texts:?}");
+        click_text(&ctx, &mut app, "Close");
+        let middle = beside_panel(400.0, 320.0);
+        run_frame_with(&ctx, &mut app, vec![egui::Event::PointerMoved(middle)]);
+        assert_eq!(app.hover, ["galaxy"]);
+        let reloaded = Catalogue::load_or_init(&path).unwrap();
+        assert_eq!(reloaded.name_of(&key(GALAXY)), Some("galaxy"));
+    }
+
+    #[test]
+    fn a_name_reaches_the_evicted_ships() {
+        let (_dir, _path, app) = saved_app();
+        let mut cells = at(GLIDER_RLE, 30, 30);
+        cells.extend(at(BLOCK_RLE, 0, 0));
+        cells.extend(at(PENTADECATHLON, -30, 0));
+        let (ctx, mut app) = finish(app, &cells);
+        assert_eq!(app.frame.as_ref().unwrap().evicted, [("glider".into(), 1)]);
+        // A row of a pattern no longer on the plane opens it all the same.
+        click_text(&ctx, &mut app, "glider");
+        assert_eq!(picked(&app), Some(&key(GLIDER_RLE)));
+        assert!(shown(&ctx, &mut app, "Ship"));
+    }
+
+    #[test]
+    fn a_typed_name_is_saved_on_enter() {
+        let (_dir, path, app) = saved_app();
+        let (ctx, mut app) = finish(app, &at(GALAXY, 0, 0));
+        app.open_pattern(key(GALAXY));
+        run_frame(&ctx, &mut app);
+        run_frame(&ctx, &mut app);
+        let (_, label) = all_texts(&ctx, &mut app)
+            .into_iter()
+            .find(|t| t.0 == "Name")
+            .expect("a name field");
+        click(&ctx, &mut app, label + Vec2::new(90.0, 5.0));
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run_frame_with(&ctx, &mut app, vec![egui::Event::Text("spiral".into())]);
+        run_frame_with(&ctx, &mut app, vec![enter]);
+        let reloaded = Catalogue::load_or_init(&path).unwrap();
+        assert_eq!(reloaded.name_of(&key(GALAXY)), Some("spiral"));
+    }
+
+    #[test]
+    fn no_naming_on_the_builtin_catalogue_after_a_load_error() {
+        let app = App::with_catalogue(Err(CatalogueError::Corrupt("bad".into())));
+        let (ctx, mut app) = finish(app, &at(GALAXY, 0, 0));
+        app.error = None;
+        run_frame(&ctx, &mut app);
+        let label = app.frame.as_ref().unwrap().ranked[0].name.clone();
+        click_text(&ctx, &mut app, &label);
+        assert!(picked(&app).is_some());
+        app.pattern_dialog.as_mut().unwrap().name_input = "galaxy".into();
+        click_text(&ctx, &mut app, "Save");
+        let catalogue = app.catalogue.read().unwrap();
+        assert_eq!(catalogue.name_of(&key(GALAXY)), None);
+        drop(catalogue);
+        let save = all_texts(&ctx, &mut app)
+            .into_iter()
+            .find(|t| t.0 == "Save")
+            .expect("still offered");
+        run_frame_with(&ctx, &mut app, vec![egui::Event::PointerMoved(save.1)]);
+        let tooltip = |t: &(String, Pos2)| t.0 == NAMING_DISABLED;
+        let found = (0..60).any(|_| all_texts(&ctx, &mut app).iter().any(tooltip));
+        assert!(found, "no tooltip");
+    }
+
+    #[test]
+    fn patterns_cannot_be_picked_before_the_end() {
+        let mut cells = at(GALAXY, 0, 0);
+        // Keeps the run going long after the galaxy is recognised.
+        cells.extend(at("b2o$2o$bo!", 60, 0));
+        let (ctx, mut app) = editing(&cells);
+        app.start(&ctx);
+        // Paused once the galaxy has been recognised and listed.
+        run_until(&ctx, &mut app, |a| {
+            a.frame.as_ref().is_some_and(|f| !f.ranked.is_empty())
+        });
+        app.pause(true);
+        assert_eq!(app.state, State::Paused, "it ran on to the end");
+        run_until(&ctx, &mut app, |a| !a.awaiting_frame);
+        run_frame(&ctx, &mut app);
+        let label = app.frame.as_ref().unwrap().ranked[0].name.clone();
+        click_text(&ctx, &mut app, &label);
+        let on_galaxy = pos_of(&app, (0, 0));
+        click(&ctx, &mut app, on_galaxy);
+        assert_eq!(app.cursor, Some((0, 0)));
+        assert!(picked(&app).is_none() && app.chooser.is_none());
+        // Nor by the calls behind those clicks.
+        app.open_pattern(key(GALAXY));
+        app.pick_at((0, 0));
+        assert!(picked(&app).is_none() && app.chooser.is_none());
+    }
+
+    #[test]
+    fn a_new_simulation_closes_the_window() {
+        let (_ctx, mut app) = finish(app(), &BLOCK);
+        app.open_pattern(key("2o$2o!"));
+        assert!(picked(&app).is_some());
+        app.set_editing(&BLOCK);
+        assert!(picked(&app).is_none() && app.chooser.is_none());
+    }
+
+    /// The delay the next frame asks for, once any fading in is over.
+    fn repaint_delay(ctx: &egui::Context, app: &mut App) -> Duration {
+        let mut delay = Duration::ZERO;
+        for _ in 0..30 {
+            let input = RawInput {
+                screen_rect: Some(screen()),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| app.show(ui));
+            delay = output
+                .viewport_output
+                .values()
+                .map(|v| v.repaint_delay)
+                .min()
+                .expect("a viewport");
+            output.drop_without_applying_deltas();
+            if !delay.is_zero() {
+                break;
+            }
+        }
+        delay
+    }
+
+    #[test]
+    fn only_an_animation_asks_for_repaints() {
+        let mut cells = at(BLOCK_RLE, 0, 0);
+        cells.extend(at(GALAXY, 20, 0));
+        let (ctx, mut app) = finish(app(), &cells);
+        app.open_pattern(key(BLOCK_RLE));
+        assert_eq!(repaint_delay(&ctx, &mut app), Duration::MAX);
+        app.open_pattern(key(GALAXY));
+        let delay = repaint_delay(&ctx, &mut app);
+        assert!(delay <= Duration::from_millis(125), "{delay:?}");
+        app.pattern_dialog = None;
+        assert_eq!(repaint_delay(&ctx, &mut app), Duration::MAX);
+    }
+
+    #[test]
+    fn the_preview_animates() {
+        let (ctx, mut app) = finish(app(), &at("3o!", 0, 0));
+        app.open_pattern(key("3o!"));
+        // The cells of the preview, at the start and one phase later.
+        let mut preview = |age: u64| {
+            let dialog = app.pattern_dialog.as_mut().expect("open");
+            dialog.started = Instant::now() - Duration::from_millis(age);
+            let input = RawInput {
+                screen_rect: Some(screen()),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| app.show(ui));
+            let green = egui::Color32::from_rgb(0, 200, 0);
+            let cells: Vec<egui::Rect> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill == green && r.rect.width() > 15.0 => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            output.drop_without_applying_deltas();
+            cells
+        };
+        // Until the window has faded in.
+        for _ in 0..30 {
+            preview(0);
+        }
+        let (first, second) = (preview(0), preview(125));
+        assert_eq!((first.len(), second.len()), (3, 3));
+        assert!(first != second, "{first:?}");
     }
 
     #[test]

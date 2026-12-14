@@ -185,9 +185,18 @@ pub fn rank(census: &Census, classifier: &Classifier, cat: &Catalogue) -> Vec<Ra
     rows
 }
 
+/// The ships evicted from the plane per type, by display name.
+pub fn evicted_names(classifier: &Classifier, cat: &Catalogue) -> Vec<(String, u64)> {
+    classifier
+        .evicted()
+        .iter()
+        .map(|(key, &n)| (display_name(cat, &pattern_of(classifier, key)), n))
+        .collect()
+}
+
 /// The pattern of a key in the census. Ships evicted before this classifier
 /// was made were never tracked by it.
-fn pattern_of(classifier: &Classifier, key: &PatternKey) -> Arc<Periodic> {
+pub fn pattern_of(classifier: &Classifier, key: &PatternKey) -> Arc<Periodic> {
     classifier.pattern(key).unwrap_or_else(|| from_key(key))
 }
 
@@ -366,14 +375,7 @@ impl Runner {
                 generation,
                 catalogue_len,
                 ranked: rank(&classifier.census(), classifier, catalogue),
-                evicted: classifier
-                    .evicted()
-                    .iter()
-                    .map(|(key, &n)| {
-                        let pattern = pattern_of(classifier, key);
-                        (display_name(catalogue, &pattern), n)
-                    })
-                    .collect(),
+                evicted: evicted_names(classifier, catalogue),
             },
         };
         let (ranked, evicted) = (lists.ranked.clone(), lists.evicted.clone());

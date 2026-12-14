@@ -7,3 +7,6 @@ edition = "2024"
 eframe = "0.38.0"
 life-core = { version = "0.1.0", path = "../life-core" }
 rfd = "0.18.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"
