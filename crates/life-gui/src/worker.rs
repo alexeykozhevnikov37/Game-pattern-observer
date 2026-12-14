@@ -1,0 +1,634 @@
+//! The simulation thread and the commands and frames it exchanges with the UI.
+
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, PoisonError, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use life_core::catalogue::{Catalogue, display_name};
+use life_core::classifier::{Census, Classifier, Counts};
+use life_core::pattern::{Category, PatternKey, Periodic, from_key};
+use life_core::sim::{Outcome, Simulation};
+use life_core::{Cell, Rect};
+
+use crate::render::render;
+use crate::view::View;
+
+/// How fast a running simulation goes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Speed {
+    PerSecond(u32),
+    /// As fast as the engine can.
+    Instant,
+}
+
+pub const SPEEDS: [Speed; 9] = [
+    Speed::PerSecond(1),
+    Speed::PerSecond(2),
+    Speed::PerSecond(5),
+    Speed::PerSecond(10),
+    Speed::PerSecond(30),
+    Speed::PerSecond(60),
+    Speed::PerSecond(120),
+    Speed::PerSecond(500),
+    Speed::Instant,
+];
+
+/// The speed of a new worker.
+const DEFAULT_SPEED: Speed = Speed::PerSecond(30);
+
+/// Longest stretch of stepping between two looks at the commands, at a chosen
+/// speed and at `Instant`.
+const PACED_SLICE: Duration = Duration::from_millis(50);
+const INSTANT_SLICE: Duration = Duration::from_millis(15);
+
+/// What the UI wants to see.
+#[derive(Clone, Copy)]
+pub struct ViewRequest {
+    pub view: View,
+    pub size: (usize, usize),
+    pub cursor: Option<Cell>,
+}
+
+pub enum Cmd {
+    Run,
+    Pause,
+    SetSpeed(Speed),
+    Request(ViewRequest),
+    Stop,
+}
+
+/// One line of the pattern list.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RankRow {
+    pub key: PatternKey,
+    pub name: String,
+    /// Whether the catalogue has the pattern.
+    pub known: bool,
+    pub category: Category,
+    pub count: u64,
+}
+
+/// The simulation as the answer to one [`ViewRequest`].
+pub struct Frame {
+    pub rgba: Vec<u8>,
+    pub size: (usize, usize),
+    pub generation: u64,
+    pub counts: Counts,
+    pub bounds: Option<Rect>,
+    /// Evicted ships per type, by display name.
+    pub evicted: Vec<(String, u64)>,
+    /// The census, evicted ships included, by count descending, then name.
+    pub ranked: Vec<RankRow>,
+    /// Display names of the objects whose boundary contains the cursor cell.
+    pub hover: Vec<String>,
+    /// The generation of the first row of `history`.
+    pub history_from: u64,
+    /// `[total, still, oscillator, ship, other]` for each generation not sent
+    /// in an earlier frame.
+    pub history: Vec<[u64; 5]>,
+    pub outcome: Option<Outcome>,
+}
+
+/// A simulation running on its own thread.
+pub struct Worker {
+    thread: JoinHandle<Simulation>,
+    commands: Sender<Cmd>,
+    frames: Receiver<Frame>,
+}
+
+impl Worker {
+    /// Starts paused. `repaint` is called once for every frame sent.
+    pub fn spawn(
+        sim: Simulation,
+        catalogue: Arc<RwLock<Catalogue>>,
+        repaint: Box<dyn Fn() + Send>,
+    ) -> Worker {
+        let (commands, inbox) = mpsc::channel();
+        let (outbox, frames) = mpsc::channel();
+        let thread = thread::spawn(move || {
+            let mut runner = Runner::new(sim);
+            runner.serve(&inbox, &outbox, &catalogue, repaint.as_ref());
+            runner.sim
+        });
+        Worker {
+            thread,
+            commands,
+            frames,
+        }
+    }
+
+    pub fn send(&self, cmd: Cmd) {
+        // Fails only if the thread has died, which `stop` reports.
+        let _ = self.commands.send(cmd);
+    }
+
+    /// The newest queued frame, with the history rows of the frames it
+    /// supersedes put before its own.
+    pub fn latest_frame(&self) -> Option<Frame> {
+        self.frames.try_iter().reduce(|older, mut newer| {
+            let mut history = older.history;
+            history.append(&mut newer.history);
+            newer.history = history;
+            newer.history_from = older.history_from;
+            newer
+        })
+    }
+
+    /// Ends the thread and gives the simulation back.
+    pub fn stop(self) -> Simulation {
+        self.send(Cmd::Stop);
+        self.thread.join().expect("the simulation thread panicked")
+    }
+}
+
+/// The pattern list: `census` with names, the most frequent first.
+pub fn rank(census: &Census, classifier: &Classifier, cat: &Catalogue) -> Vec<RankRow> {
+    let mut rows: Vec<RankRow> = census
+        .iter()
+        .map(|(key, &count)| {
+            let pattern = pattern_of(classifier, key);
+            RankRow {
+                key: key.clone(),
+                name: display_name(cat, &pattern),
+                known: cat.name_of(key).is_some(),
+                category: pattern.category(),
+                count,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    rows
+}
+
+/// The pattern of a key in the census. Ships evicted before this classifier
+/// was made were never tracked by it.
+fn pattern_of(classifier: &Classifier, key: &PatternKey) -> Arc<Periodic> {
+    classifier.pattern(key).unwrap_or_else(|| from_key(key))
+}
+
+/// The parts of a frame that go through the whole census. They change only
+/// with the generation and with the catalogue, which only ever grows.
+struct Lists {
+    generation: u64,
+    catalogue_len: usize,
+    ranked: Vec<RankRow>,
+    evicted: Vec<(String, u64)>,
+}
+
+/// The state of the simulation thread.
+struct Runner {
+    sim: Simulation,
+    running: bool,
+    speed: Speed,
+    /// When `owed` was last brought up to date.
+    clock: Instant,
+    /// Steps due at the chosen speed and not yet taken.
+    owed: f64,
+    /// History rows not yet sent, the first being that of `history_from`.
+    history: Vec<[u64; 5]>,
+    history_from: u64,
+    lists: Option<Lists>,
+}
+
+impl Runner {
+    fn new(sim: Simulation) -> Runner {
+        let history_from = sim.universe.generation();
+        let history = vec![history_row(&sim)];
+        Runner {
+            sim,
+            running: false,
+            speed: DEFAULT_SPEED,
+            clock: Instant::now(),
+            owed: 0.0,
+            history,
+            history_from,
+            lists: None,
+        }
+    }
+
+    /// Obeys commands and steps until told to stop or abandoned by the UI.
+    fn serve(
+        &mut self,
+        inbox: &Receiver<Cmd>,
+        outbox: &Sender<Frame>,
+        catalogue: &RwLock<Catalogue>,
+        repaint: &dyn Fn(),
+    ) {
+        loop {
+            let first = match self.idle_time() {
+                None => match inbox.recv() {
+                    Ok(cmd) => Some(cmd),
+                    Err(_) => return,
+                },
+                Some(wait) => match inbox.recv_timeout(wait) {
+                    Ok(cmd) => Some(cmd),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                },
+            };
+            // Only the most recent request is answered.
+            let mut request = None;
+            for cmd in first.into_iter().chain(inbox.try_iter()) {
+                match cmd {
+                    Cmd::Run => self.run(),
+                    Cmd::Pause => self.running = false,
+                    Cmd::SetSpeed(speed) => self.set_speed(speed),
+                    Cmd::Request(r) => request = Some(r),
+                    Cmd::Stop => return,
+                }
+            }
+            if self.running {
+                self.advance();
+            }
+            if let Some(request) = request {
+                let catalogue = catalogue.read().unwrap_or_else(PoisonError::into_inner);
+                let frame = self.frame(&request, &catalogue);
+                drop(catalogue);
+                if outbox.send(frame).is_err() {
+                    return;
+                }
+                repaint();
+            }
+        }
+    }
+
+    /// How long to wait for a command before stepping again; `None` while
+    /// there is nothing to step.
+    fn idle_time(&self) -> Option<Duration> {
+        if !self.running {
+            return None;
+        }
+        Some(match self.speed {
+            Speed::Instant => Duration::ZERO,
+            Speed::PerSecond(n) => {
+                let due = Duration::from_secs_f64((1.0 - self.owed).max(0.0) / f64::from(n.max(1)));
+                due.saturating_sub(self.clock.elapsed())
+            }
+        })
+    }
+
+    fn run(&mut self) {
+        if !self.running && self.sim.outcome().is_none() {
+            self.running = true;
+            self.restart_clock();
+        }
+    }
+
+    fn set_speed(&mut self, speed: Speed) {
+        if speed != self.speed {
+            self.speed = speed;
+            self.restart_clock();
+        }
+    }
+
+    fn restart_clock(&mut self) {
+        self.clock = Instant::now();
+        self.owed = 0.0;
+    }
+
+    /// Takes the steps of one turn of the loop.
+    fn advance(&mut self) {
+        let start = Instant::now();
+        match self.speed {
+            Speed::Instant => {
+                while self.running && start.elapsed() < INSTANT_SLICE {
+                    self.step();
+                }
+            }
+            Speed::PerSecond(n) => {
+                self.owed += (start - self.clock).as_secs_f64() * f64::from(n);
+                self.clock = start;
+                while self.running && self.owed >= 1.0 {
+                    self.step();
+                    self.owed -= 1.0;
+                    if start.elapsed() >= PACED_SLICE {
+                        // The engine cannot keep up: forget the backlog.
+                        self.owed = self.owed.fract();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Advances an unfinished simulation by one generation.
+    fn step(&mut self) {
+        // The worker pauses itself on an outcome.
+        self.running = self.sim.step().is_none();
+        self.history.push(history_row(&self.sim));
+    }
+
+    fn frame(&mut self, request: &ViewRequest, catalogue: &Catalogue) -> Frame {
+        let generation = self.sim.universe.generation();
+        let classifier = &self.sim.classifier;
+
+        let (w, h) = request.size;
+        let mut rgba = vec![0; w * h * 4];
+        let category = |c: Cell| Some(classifier.category_at(c));
+        render(
+            &self.sim.universe,
+            &category,
+            &request.view,
+            w,
+            h,
+            &mut rgba,
+        );
+
+        let catalogue_len = catalogue.entries().len();
+        let lists = match self.lists.take() {
+            Some(l) if l.generation == generation && l.catalogue_len == catalogue_len => l,
+            _ => Lists {
+                generation,
+                catalogue_len,
+                ranked: rank(&classifier.census(), classifier, catalogue),
+                evicted: classifier
+                    .evicted()
+                    .iter()
+                    .map(|(key, &n)| {
+                        let pattern = pattern_of(classifier, key);
+                        (display_name(catalogue, &pattern), n)
+                    })
+                    .collect(),
+            },
+        };
+        let (ranked, evicted) = (lists.ranked.clone(), lists.evicted.clone());
+        self.lists = Some(lists);
+
+        let hover = request.cursor.map_or_else(Vec::new, |c| {
+            classifier
+                .objects_at(c)
+                .iter()
+                .map(|o| display_name(catalogue, &o.pattern))
+                .collect()
+        });
+
+        let history_from = self.history_from;
+        let history = std::mem::take(&mut self.history);
+        self.history_from += history.len() as u64;
+
+        Frame {
+            rgba,
+            size: request.size,
+            generation,
+            counts: classifier.counts(),
+            bounds: self.sim.universe.bounds(),
+            evicted,
+            ranked,
+            hover,
+            history_from,
+            history,
+            outcome: self.sim.outcome(),
+        }
+    }
+}
+
+fn history_row(sim: &Simulation) -> [u64; 5] {
+    let c = sim.classifier.counts();
+    [c.total(), c.still, c.oscillator, c.ship, c.other]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use life_core::pattern::ShapeCache;
+    use life_core::rle;
+    use life_core::shape::translate;
+    use life_core::sim::EVICT_DELAY;
+    use std::collections::BTreeMap;
+
+    const BLOCK: &str = "2o$2o!";
+    const BLINKER: &str = "3o!";
+    const GLIDER: &str = "bo$2bo$3o!";
+    const R_PENTOMINO: &str = "b2o$2o$bo!";
+    const PENTADECATHLON: &str = "bo$bo$obo$bo$bo$bo$bo$obo$bo$bo!";
+    /// Kok's galaxy, period 8, not in the builtin catalogue.
+    const GALAXY: &str = "6ob2o$6ob2o$7b2o$2o5b2o$2o5b2o$2o5b2o$2o$2ob6o$2ob6o!";
+
+    fn at(text: &str, x: i32, y: i32) -> Vec<Cell> {
+        translate(&rle::parse(text).unwrap().cells, (x, y))
+    }
+
+    fn spawn(cells: &[Cell]) -> Worker {
+        Worker::spawn(
+            Simulation::new(cells, ShapeCache::default(), EVICT_DELAY),
+            Arc::new(RwLock::new(Catalogue::builtin())),
+            Box::new(|| {}),
+        )
+    }
+
+    /// A 16×16 picture of the cells around the origin, one pixel each.
+    fn request(cursor: Option<Cell>) -> Cmd {
+        Cmd::Request(ViewRequest {
+            view: View {
+                centre: (0.0, 0.0),
+                px_per_cell: 1.0,
+            },
+            size: (16, 16),
+            cursor,
+        })
+    }
+
+    fn frame_at(worker: &Worker, cursor: Option<Cell>) -> Frame {
+        worker.send(request(cursor));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(frame) = worker.latest_frame() {
+                return frame;
+            }
+            assert!(Instant::now() < deadline, "no frame");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn frame(worker: &Worker) -> Frame {
+        frame_at(worker, None)
+    }
+
+    /// The first frame for which `done` holds, asking again until then.
+    fn frame_when(worker: &Worker, done: impl Fn(&Frame) -> bool) -> Frame {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let f = frame(worker);
+            if done(&f) {
+                return f;
+            }
+            assert!(Instant::now() < deadline, "stuck at {}", f.generation);
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Runs to the end and returns the frame that says so.
+    fn finish(worker: &Worker) -> Frame {
+        worker.send(Cmd::SetSpeed(Speed::Instant));
+        worker.send(Cmd::Run);
+        frame_when(worker, |f| f.outcome.is_some())
+    }
+
+    #[test]
+    fn starts_paused() {
+        let worker = spawn(&at(R_PENTOMINO, 0, 0));
+        thread::sleep(Duration::from_millis(100));
+        let f = frame(&worker);
+        assert_eq!(f.generation, 0);
+        assert_eq!(f.outcome, None);
+        assert_eq!(f.size, (16, 16));
+        assert_eq!(f.rgba.len(), 16 * 16 * 4);
+        // The R-pentomino's cell (1, 0), part of no pattern: other.
+        assert_eq!(f.rgba[(8 * 16 + 9) * 4..][..4], crate::render::RED);
+    }
+
+    #[test]
+    fn run_then_pause_stops_generation() {
+        let worker = spawn(&at(R_PENTOMINO, 0, 0));
+        worker.send(Cmd::Run);
+        frame_when(&worker, |f| f.generation > 0);
+        worker.send(Cmd::Pause);
+        let first = frame(&worker);
+        thread::sleep(Duration::from_millis(100));
+        let second = frame(&worker);
+        assert!(first.generation > 0);
+        assert_eq!(first.generation, second.generation);
+    }
+
+    #[test]
+    fn instant_reaches_outcome() {
+        let worker = spawn(&at(R_PENTOMINO, 0, 0));
+        let f = finish(&worker);
+        assert_eq!(f.outcome, Some(Outcome::Settled));
+    }
+
+    #[test]
+    fn run_ignored_after_finish() {
+        let worker = spawn(&at(BLOCK, 0, 0));
+        let end = finish(&worker);
+        worker.send(Cmd::Run);
+        thread::sleep(Duration::from_millis(100));
+        let f = frame(&worker);
+        assert_eq!(f.generation, end.generation);
+        assert_eq!(f.outcome, Some(Outcome::Settled));
+    }
+
+    #[test]
+    fn history_is_gapless() {
+        let worker = spawn(&at(R_PENTOMINO, 0, 0));
+        worker.send(Cmd::SetSpeed(Speed::Instant));
+        worker.send(Cmd::Run);
+        let mut rows = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let last = loop {
+            // Several requests per read, so that frames pile up.
+            for _ in 0..3 {
+                worker.send(request(None));
+                thread::sleep(Duration::from_millis(20));
+            }
+            if let Some(f) = worker.latest_frame() {
+                assert_eq!(f.history_from, rows.len() as u64);
+                rows.extend_from_slice(&f.history);
+                if f.outcome.is_some() {
+                    break f;
+                }
+            }
+            assert!(Instant::now() < deadline, "no outcome");
+        };
+        assert_eq!(rows.len() as u64, last.generation + 1);
+        for (generation, row) in rows.iter().enumerate() {
+            assert_eq!(row[0], row[1..].iter().sum::<u64>(), "at {generation}");
+        }
+        assert_eq!(rows[0][0], 5);
+        let c = last.counts;
+        assert_eq!(
+            rows[rows.len() - 1],
+            [c.total(), c.still, c.oscillator, c.ship, c.other]
+        );
+    }
+
+    #[test]
+    fn hover_names_block() {
+        let worker = spawn(&at(BLOCK, 0, 0));
+        assert_eq!(frame_at(&worker, Some((0, 0))).hover, ["block"]);
+        assert!(frame_at(&worker, Some((50, 50))).hover.is_empty());
+    }
+
+    #[test]
+    fn ranked_orders_by_count() {
+        let mut cells = at(BLINKER, 0, 10);
+        for x in [0, 10, 20] {
+            cells.extend(at(BLOCK, x, 0));
+        }
+        let f = finish(&spawn(&cells));
+        let rows: Vec<_> = f
+            .ranked
+            .iter()
+            .map(|r| (r.name.as_str(), r.count, r.known, r.category))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("block", 3, true, Category::Still),
+                ("blinker", 1, true, Category::Oscillator),
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_row_uses_label() {
+        let f = finish(&spawn(&at(GALAXY, 0, 0)));
+        assert_eq!(f.ranked.len(), 1);
+        let row = &f.ranked[0];
+        assert!(!row.known);
+        assert!(row.name.starts_with("unknown osc-"), "{}", row.name);
+    }
+
+    #[test]
+    fn evicted_listed_per_type() {
+        // Block and glider alone settle before the glider's wait is over; the
+        // period 15 oscillator keeps the run going until it has been evicted.
+        let mut cells = at(BLOCK, 0, 0);
+        cells.extend(at(PENTADECATHLON, -30, 0));
+        cells.extend(at(GLIDER, 30, 30));
+        let f = finish(&spawn(&cells));
+        assert_eq!(f.evicted, [("glider".to_string(), 1)]);
+        let glider = f.ranked.iter().find(|r| r.name == "glider");
+        assert_eq!(glider.map(|r| r.count), Some(1));
+    }
+
+    #[test]
+    fn rank_names_ships_evicted_before_this_classifier() {
+        let key = PatternKey::from_rle(GLIDER).unwrap();
+        let evicted = BTreeMap::from([(key.clone(), 2)]);
+        let classifier = Classifier::with_evicted(ShapeCache::default(), EVICT_DELAY, evicted, 10);
+        let rows = rank(&classifier.census(), &classifier, &Catalogue::builtin());
+        let expected = RankRow {
+            key,
+            name: "glider".to_string(),
+            known: true,
+            category: Category::Ship,
+            count: 2,
+        };
+        assert_eq!(rows, [expected]);
+    }
+
+    #[test]
+    fn stop_returns_simulation() {
+        let worker = spawn(&at(R_PENTOMINO, 0, 0));
+        worker.send(Cmd::Run);
+        frame_when(&worker, |f| f.generation > 0);
+        worker.send(Cmd::Pause);
+        let generation = frame(&worker).generation;
+        assert_eq!(worker.stop().universe.generation(), generation);
+    }
+
+    #[test]
+    fn speed_one_per_second() {
+        let worker = spawn(&at(R_PENTOMINO, 0, 0));
+        worker.send(Cmd::SetSpeed(Speed::PerSecond(1)));
+        let start = Instant::now();
+        worker.send(Cmd::Run);
+        thread::sleep(Duration::from_millis(2500));
+        let generation = frame(&worker).generation;
+        // Never more than one per elapsed second, however late this thread is.
+        let most = start.elapsed().as_secs();
+        assert!((2..=most).contains(&generation), "{generation} of {most}");
+    }
+}
