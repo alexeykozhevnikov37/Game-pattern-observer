@@ -63,6 +63,22 @@ pub fn run_fast_with_limit(
     cache: ShapeCache,
     limit: u64,
 ) -> (RunResult, ShapeCache) {
+    let (result, cache) = run_fast_checks_only(cells, cache, limit);
+    if result.outcome == Outcome::StepLimit {
+        return run_live_with_limit(cells, cache, limit);
+    }
+    (result, cache)
+}
+
+/// The headless strategy alone: like [`run_fast_with_limit`], but a run that
+/// reaches `limit` is not run again live, so its census is empty. Only for
+/// timing the strategy (the performance checks); use [`run_fast`] for results.
+#[doc(hidden)]
+pub fn run_fast_checks_only(
+    cells: &[Cell],
+    cache: ShapeCache,
+    limit: u64,
+) -> (RunResult, ShapeCache) {
     let mut u = Universe::from_cells(cells.iter().copied());
     let initial_population = u.population();
     let mut carry = Carry {
@@ -97,9 +113,6 @@ pub fn run_fast_with_limit(
             }
         }
     };
-    if outcome == Outcome::StepLimit {
-        return run_live_with_limit(cells, carry.cache, limit);
-    }
     let result = RunResult {
         outcome,
         generation: u.generation(),
@@ -232,6 +245,37 @@ mod tests {
                 a.generation,
                 b.generation
             );
+        }
+    }
+
+    #[test]
+    fn small_cache_changes_nothing() {
+        let (mut small, mut large) = (ShapeCache::with_limit(4), ShapeCache::default());
+        let (mut small_live, mut large_live) = (ShapeCache::with_limit(4), ShapeCache::default());
+        for seed in 0..30 {
+            let cells = generate(&SoupSpec {
+                kind: SoupKind {
+                    template: Template::Rect {
+                        m: 16,
+                        n: 16,
+                        p: 0.5,
+                    },
+                    symmetry: Symmetry::None,
+                },
+                seed,
+            });
+            let (a, back) = run_fast(&cells, small);
+            small = back;
+            let (b, back) = run_fast(&cells, large);
+            large = back;
+            assert_same(&a, &b);
+            assert!(small.len() <= 4);
+            let (a, back) = run_live(&cells, small_live);
+            small_live = back;
+            let (b, back) = run_live(&cells, large_live);
+            large_live = back;
+            assert_same(&a, &b);
+            assert!(small_live.len() <= 4);
         }
     }
 

@@ -37,8 +37,10 @@ use crate::{Cell, PERIOD_LIMIT, Rect, TileCoord, Universe};
 
 /// Loose cells are regrouped every tick while there are at most this many.
 const EVERY_TICK_LOOSE_LIMIT: u64 = 20_000;
-/// Otherwise they are regrouped on generations that are a multiple of this.
-const SLOW_REGROUP_EVERY: u64 = 16;
+/// Otherwise they are regrouped on generations that are a multiple of this
+/// (16 in the plan; 64 keeps a huge soup's live overhead down, and equals
+/// [`LARGE_GROUP_EVERY`], so every slow regroup also tests the large groups).
+const SLOW_REGROUP_EVERY: u64 = 64;
 /// Groups with more cells than this are solo-tested only on generations that
 /// are a multiple of [`LARGE_GROUP_EVERY`].
 const LARGE_GROUP: usize = 256;
@@ -438,8 +440,14 @@ impl Classifier {
             }
             let mut reached = BTreeSet::new();
             links(&seeds, &u.getter(), &mut |a, b| {
-                reached.extend(self.owner.get(&a).copied());
-                reached.extend(self.owner.get(&b).copied());
+                // A cell already in `sets` was looked up when it came in.
+                let [a, b] = [a, b].map(|c| {
+                    let (i, new) = sets.add(c);
+                    if new {
+                        reached.extend(self.owner.get(&c).copied());
+                    }
+                    i
+                });
                 sets.union(a, b);
             });
             seeds = reached
@@ -723,15 +731,15 @@ struct UnionFind {
 }
 
 impl UnionFind {
-    fn add(&mut self, c: Cell) -> usize {
-        if let Some(&i) = self.index.get(&c) {
-            return i;
+    /// The index of `c`, and whether it was added just now.
+    fn add(&mut self, c: Cell) -> (usize, bool) {
+        let next = self.cells.len();
+        let i = *self.index.entry(c).or_insert(next);
+        if i == next {
+            self.cells.push(c);
+            self.parent.push(i);
         }
-        let i = self.cells.len();
-        self.index.insert(c, i);
-        self.cells.push(c);
-        self.parent.push(i);
-        i
+        (i, i == next)
     }
 
     fn root(&mut self, mut i: usize) -> usize {
@@ -742,8 +750,8 @@ impl UnionFind {
         i
     }
 
-    fn union(&mut self, a: Cell, b: Cell) {
-        let (a, b) = (self.add(a), self.add(b));
+    /// Joins the sets of the cells with indices `a` and `b`.
+    fn union(&mut self, a: usize, b: usize) {
         let (a, b) = (self.root(a), self.root(b));
         self.parent[a] = b;
     }
