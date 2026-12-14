@@ -16,7 +16,9 @@ use life_core::{Cell, Universe};
 use crate::canvas;
 use crate::dialogs::{self, Choice, NewSimForm};
 use crate::edit::{Editor, Press, Tool};
+use crate::graph::History;
 use crate::render::render;
+use crate::stats_panel;
 use crate::view::View;
 use crate::worker::{Cmd, Frame, SPEEDS, Speed, ViewRequest, Worker};
 
@@ -56,6 +58,9 @@ pub fn allowed(state: State, action: Action) -> bool {
         NamePattern | Animate => state == State::Finished,
     }
 }
+
+/// Width of the statistics panel.
+const PANEL_WIDTH: f32 = 300.0;
 
 /// How often an unanswered worker is checked for having died.
 const DEATH_CHECK: Duration = Duration::from_millis(200);
@@ -110,8 +115,7 @@ pub struct App {
     /// The frame has not been drawn yet.
     frame_is_new: bool,
     /// History rows of every frame of this run, from generation 0.
-    #[allow(dead_code)] // The graph comes with Task 17.
-    history: Vec<[u64; 5]>,
+    history: History,
     /// Hover names in Finished, and the cell they are for.
     hover: Vec<String>,
     hover_at: Option<Cell>,
@@ -162,7 +166,7 @@ impl App {
             awaiting_frame: false,
             frame: None,
             frame_is_new: false,
-            history: Vec::new(),
+            history: History::default(),
             hover: Vec::new(),
             hover_at: None,
             tool: Tool::Draw,
@@ -187,6 +191,9 @@ impl App {
         let command = egui::Panel::top("toolbar")
             .show(ui, |ui| self.toolbar(ui))
             .inner;
+        egui::Panel::left("statistics")
+            .exact_size(PANEL_WIDTH)
+            .show(ui, |ui| self.statistics(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
         self.dialogs(&ctx);
         match command {
@@ -249,6 +256,15 @@ impl App {
             }
         });
         command
+    }
+
+    fn statistics(&self, ui: &mut egui::Ui) {
+        let frame = self.frame.as_ref();
+        let finished = frame
+            .and_then(|f| f.outcome)
+            .filter(|_| self.state == State::Finished);
+        // Naming a picked pattern comes with Task 18.
+        let _ = stats_panel::show(ui, frame, &self.history, finished);
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
@@ -471,7 +487,7 @@ impl App {
         self.awaiting_frame = false;
         self.frame = None;
         self.frame_is_new = false;
-        self.history.clear();
+        self.history = History::default();
         self.editor.clear();
         self.hover.clear();
         self.hover_at = None;
@@ -547,7 +563,8 @@ impl App {
     }
 
     fn take_frame(&mut self, mut frame: Frame) {
-        self.history.append(&mut frame.history);
+        let rows = std::mem::take(&mut frame.history);
+        self.history.extend(frame.history_from, &rows);
         self.frame = Some(frame);
         self.frame_is_new = true;
         self.awaiting_frame = false;
@@ -652,7 +669,17 @@ mod tests {
         App::with_catalogue(Ok(Catalogue::builtin()))
     }
 
-    /// One UI frame of an 800×600 window.
+    /// A window with an 800×600 canvas area beside the statistics panel.
+    fn screen() -> egui::Rect {
+        egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(PANEL_WIDTH + 800.0, 600.0))
+    }
+
+    /// The point `(x, y)` of the area beside the panel.
+    const fn beside_panel(x: f32, y: f32) -> Pos2 {
+        Pos2::new(PANEL_WIDTH + x, y)
+    }
+
+    /// One UI frame of the window.
     fn run_frame(ctx: &egui::Context, app: &mut App) {
         run_frame_with(ctx, app, Vec::new());
     }
@@ -664,10 +691,7 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> Vec<egui::OutputCommand> {
         let input = RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                Pos2::ZERO,
-                Vec2::new(800.0, 600.0),
-            )),
+            screen_rect: Some(screen()),
             events,
             ..Default::default()
         };
@@ -770,7 +794,8 @@ mod tests {
         let frame = app.frame.as_ref().expect("a frame");
         assert_eq!(frame.outcome, Some(Outcome::Settled));
         assert_eq!(status(app.state, frame.outcome), "Finished");
-        assert_eq!(app.history.len() as u64, frame.generation + 1);
+        assert_eq!(app.history.rows.len() as u64, frame.generation + 1);
+        assert_eq!(app.history.y_max(), 4);
         assert_eq!(population(&app), 4);
         // Rendered on the UI thread now, in the still life grey.
         run_frame(&ctx, &mut app);
@@ -787,7 +812,7 @@ mod tests {
         run_until(&ctx, &mut app, |a| a.state == State::Finished);
         assert!(app.hover.is_empty());
         // The fitted block fills the middle of the canvas, below the toolbar.
-        let middle = egui::Event::PointerMoved(Pos2::new(400.0, 320.0));
+        let middle = egui::Event::PointerMoved(beside_panel(400.0, 320.0));
         run_frame_with(&ctx, &mut app, vec![middle]);
         assert!(
             app.cursor.is_some_and(|c| BLOCK.contains(&c)),
@@ -795,7 +820,7 @@ mod tests {
             app.cursor
         );
         assert_eq!(app.hover, ["block"]);
-        let corner = egui::Event::PointerMoved(Pos2::new(5.0, 590.0));
+        let corner = egui::Event::PointerMoved(beside_panel(5.0, 590.0));
         run_frame_with(&ctx, &mut app, vec![corner]);
         assert!(app.hover.is_empty());
     }
@@ -808,7 +833,7 @@ mod tests {
         run_frame(&ctx, &mut app);
         app.start(&ctx);
         app.pause(true);
-        let middle = egui::Event::PointerMoved(Pos2::new(400.0, 320.0));
+        let middle = egui::Event::PointerMoved(beside_panel(400.0, 320.0));
         run_frame_with(&ctx, &mut app, vec![middle]);
         run_until(&ctx, &mut app, |a| {
             a.frame.as_ref().is_some_and(|f| !f.hover.is_empty())
@@ -830,7 +855,7 @@ mod tests {
             source: egui::MouseWheelSource::Wheel,
             modifiers: egui::Modifiers::NONE,
         };
-        let pointer = egui::Event::PointerMoved(Pos2::new(400.0, 320.0));
+        let pointer = egui::Event::PointerMoved(beside_panel(400.0, 320.0));
         run_frame_with(&ctx, &mut app, vec![pointer, wheel(1.0)]);
         assert!((app.view.px_per_cell / before - 1.25).abs() < 1e-9);
         // Out to the limit: the whole soup in one pixel.
@@ -956,7 +981,7 @@ mod tests {
         app.accept_form();
         assert_eq!(app.state, State::Editing);
         assert!(matches!(app.sim, Sim::Editing(_)));
-        assert!(app.frame.is_none() && app.history.is_empty());
+        assert!(app.frame.is_none() && app.history.rows.is_empty());
     }
 
     #[test]
@@ -998,6 +1023,74 @@ mod tests {
         assert_eq!(population(&app), 4);
     }
 
+    /// The texts one more UI frame paints inside the statistics panel.
+    fn panel_texts(ctx: &egui::Context, app: &mut App) -> Vec<String> {
+        let input = RawInput {
+            screen_rect: Some(screen()),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| app.show(ui));
+        let texts = output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.pos.x < PANEL_WIDTH => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    #[test]
+    fn the_statistics_panel_follows_the_run() {
+        let (ctx, mut app) = editing(&BLOCK);
+        // The canvas has what the panel leaves.
+        assert!((790..=800).contains(&app.size.0), "{:?}", app.size);
+        let has = |texts: &[String], wanted: &str| texts.iter().any(|t| t == wanted);
+        let before = panel_texts(&ctx, &mut app);
+        assert!(has(&before, "Generation 0"), "{before:?}");
+        assert!(!has(&before, "block"), "{before:?}");
+        app.start(&ctx);
+        run_until(&ctx, &mut app, |a| a.state == State::Finished);
+        run_frame(&ctx, &mut app);
+        let generation = app.frame.as_ref().unwrap().generation;
+        let after = panel_texts(&ctx, &mut app);
+        assert!(
+            has(&after, &format!("Generation {generation}")),
+            "{after:?}"
+        );
+        assert!(has(&after, "block"), "{after:?}");
+        assert!(!has(&after, "Ended on the step limit"), "{after:?}");
+        // A new simulation forgets the run.
+        app.set_editing(&BLOCK);
+        assert!(app.history.rows.is_empty());
+        assert_eq!(app.history.y_max(), 0);
+        let again = panel_texts(&ctx, &mut app);
+        assert!(!has(&again, "block"), "{again:?}");
+    }
+
+    #[test]
+    fn a_finished_run_asks_for_no_more_frames() {
+        let (ctx, mut app) = editing(&BLOCK);
+        app.start(&ctx);
+        run_until(&ctx, &mut app, |a| a.state == State::Finished);
+        let quiet = (0..20).any(|_| {
+            let input = RawInput {
+                screen_rect: Some(screen()),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| app.show(ui));
+            let idle = output
+                .viewport_output
+                .values()
+                .all(|v| !v.repaint_delay.is_zero());
+            output.drop_without_applying_deltas();
+            idle
+        });
+        assert!(quiet, "repaints for ever");
+    }
+
     #[test]
     fn status_names_the_step_limit() {
         assert_eq!(
@@ -1016,8 +1109,8 @@ mod tests {
     }
 
     /// Two points of the canvas, far enough apart to be a drag.
-    const FROM: Pos2 = Pos2::new(200.0, 250.0);
-    const TO: Pos2 = Pos2::new(600.0, 350.0);
+    const FROM: Pos2 = beside_panel(200.0, 250.0);
+    const TO: Pos2 = beside_panel(600.0, 350.0);
     const GLIDER_RLE: &str = "bo$2bo$3o!";
 
     /// An app editing `cells`, with no dialog, laid out.
@@ -1112,7 +1205,7 @@ mod tests {
         let top = app
             .view
             .cell_at((app.size.0 as f32, app.size.1 as f32), (0.0, 0.0));
-        drag(&ctx, &mut app, Primary, FROM, Pos2::new(200.0, 1.0));
+        drag(&ctx, &mut app, Primary, FROM, beside_panel(200.0, 1.0));
         let bounds = universe(&app).bounds().expect("drawn");
         assert_eq!(bounds.y0, top.1);
     }
@@ -1150,10 +1243,7 @@ mod tests {
         let (ctx, mut app) = editing(&BLOCK);
         let outlined = |app: &mut App| {
             let input = RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    Pos2::ZERO,
-                    Vec2::new(800.0, 600.0),
-                )),
+                screen_rect: Some(screen()),
                 ..Default::default()
             };
             let output = ctx.run_ui(input, |ui| app.show(ui));
@@ -1239,7 +1329,7 @@ mod tests {
             run_frame(&ctx, &mut app);
         }
         // Beside the dialog, on the dimmed canvas.
-        let beside = Pos2::new(20.0, 550.0);
+        let beside = beside_panel(20.0, 550.0);
         run_frame_with(&ctx, &mut app, vec![egui::Event::PointerMoved(beside)]);
         run_frame_with(&ctx, &mut app, vec![paste]);
         run_frame_with(&ctx, &mut app, vec![button(beside, Primary, true)]);

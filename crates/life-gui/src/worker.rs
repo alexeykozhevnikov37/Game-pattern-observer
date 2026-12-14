@@ -74,14 +74,11 @@ pub struct Frame {
     pub rgba: Vec<u8>,
     pub size: (usize, usize),
     pub generation: u64,
-    #[allow(dead_code)] // The statistics panel comes with Task 17.
     pub counts: Counts,
     pub bounds: Option<Rect>,
     /// Evicted ships per type, by display name.
-    #[allow(dead_code)] // Task 17.
     pub evicted: Vec<(String, u64)>,
     /// The census, evicted ships included, by count descending, then name.
-    #[allow(dead_code)] // Task 17.
     pub ranked: Vec<RankRow>,
     /// Display names of the objects whose boundary contains the cursor cell.
     pub hover: Vec<String>,

@@ -2,7 +2,9 @@ mod app;
 mod canvas;
 mod dialogs;
 mod edit;
+mod graph;
 mod render;
+mod stats_panel;
 mod view;
 mod worker;
 
