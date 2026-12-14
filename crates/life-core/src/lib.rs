@@ -1,5 +1,6 @@
 //! Shared core of the Game of Life observer (rule B3/S23, unbounded plane).
 
+pub mod catalogue;
 pub mod classifier;
 pub mod engine;
 pub mod grouping;
