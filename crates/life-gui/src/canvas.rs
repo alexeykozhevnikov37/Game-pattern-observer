@@ -5,14 +5,18 @@
 
 use eframe::egui::{
     self, Color32, ColorImage, Event, MouseWheelUnit, PointerButton, Pos2, Sense, Stroke,
-    TextureOptions, Vec2,
+    StrokeKind, TextureOptions, Vec2,
 };
 use life_core::{Cell, Rect};
 
+use crate::edit::Press;
 use crate::view::View;
 
 /// The grid colour, `(40, 40, 40)`.
 const GRID: Color32 = Color32::from_rgb(40, 40, 40);
+
+/// The outline of the selection.
+pub const SELECTION: Color32 = Color32::YELLOW;
 
 /// Points of scrolling that count as one wheel notch (egui's line height for
 /// a scroll by lines).
@@ -23,11 +27,15 @@ pub struct CanvasOutput {
     pub cursor_cell: Option<Cell>,
     /// The canvas size in physical pixels.
     pub size: (usize, usize),
+    /// The left or right button, if it is down on the canvas or has just
+    /// been let go.
+    pub press: Option<Press>,
 }
 
 /// Shows the canvas over the rest of `ui`. `frame_rgba` is a new picture to
 /// show, `None` to keep the last one; `bounds` are the live cells' bounds, for
-/// the zoom limits; `hover` the names to show at the pointer.
+/// the zoom limits; `selection` is outlined; `hover` the names to show at the
+/// pointer.
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut egui::Ui,
@@ -37,6 +45,7 @@ pub fn show(
     bounds: Option<Rect>,
     grid: bool,
     pan_with_right: bool,
+    selection: Option<Rect>,
     hover: &[String],
 ) -> (egui::Response, CanvasOutput) {
     let ppp = ui.ctx().pixels_per_point();
@@ -100,6 +109,38 @@ pub fn show(
         }
     }
 
+    if let Some(s) = selection {
+        let corner = |c| {
+            let (x, y) = view.cell_origin_px(size_px, c);
+            rect.min + Vec2::new(x, y) / ppp
+        };
+        let end = (s.x1.saturating_add(1), s.y1.saturating_add(1));
+        let outline = egui::Rect::from_min_max(corner((s.x0, s.y0)), corner(end));
+        let stroke = Stroke::new(1.0, SELECTION);
+        painter.rect_stroke(outline, 0.0, stroke, StrokeKind::Outside);
+    }
+
+    // A drag that leaves the canvas stops at its edge.
+    let inside = |p: Pos2| p.max(rect.min).min(rect.max - Vec2::splat(0.5 / ppp));
+    let cell = |p: Pos2| view.cell_at(size_px, to_px(inside(p)));
+    let held = response.is_pointer_button_down_on();
+    let press = [PointerButton::Primary, PointerButton::Secondary]
+        .into_iter()
+        .find(|&b| {
+            (held && ui.input(|i| i.pointer.button_down(b)))
+                || response.clicked_by(b)
+                || response.drag_stopped_by(b)
+        })
+        .and_then(|b| {
+            let at = cell(response.interact_pointer_pos()?);
+            Some(Press {
+                secondary: b == PointerButton::Secondary,
+                origin: ui.input(|i| i.pointer.press_origin()).map_or(at, cell),
+                at,
+                released: !held,
+            })
+        });
+
     let cursor_cell = response
         .hover_pos()
         .map(|p| view.cell_at(size_px, to_px(p)));
@@ -108,7 +149,12 @@ pub fn show(
     } else {
         response.on_hover_text_at_pointer(hover.join("\n"))
     };
-    (response, CanvasOutput { cursor_cell, size })
+    let out = CanvasOutput {
+        cursor_cell,
+        size,
+        press,
+    };
+    (response, out)
 }
 
 /// The canvas size in whole physical pixels.

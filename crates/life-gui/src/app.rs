@@ -15,6 +15,7 @@ use life_core::{Cell, Universe};
 
 use crate::canvas;
 use crate::dialogs::{self, Choice, NewSimForm};
+use crate::edit::{Editor, Press, Tool};
 use crate::render::render;
 use crate::view::View;
 use crate::worker::{Cmd, Frame, SPEEDS, Speed, ViewRequest, Worker};
@@ -28,7 +29,7 @@ pub enum State {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(dead_code)] // Select, EditCells, NamePattern and Animate come with Tasks 16 and 18.
+#[allow(dead_code)] // NamePattern and Animate come with Task 18.
 pub enum Action {
     NewSimulation,
     Load,
@@ -58,13 +59,6 @@ pub fn allowed(state: State, action: Action) -> bool {
 
 /// How often an unanswered worker is checked for having died.
 const DEATH_CHECK: Duration = Duration::from_millis(200);
-
-/// What a left-button drag does while editing.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tool {
-    Draw,
-    Select,
-}
 
 /// What the toolbar asked for this frame.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -122,6 +116,7 @@ pub struct App {
     hover: Vec<String>,
     hover_at: Option<Cell>,
     tool: Tool,
+    editor: Editor,
     speed: Speed,
     grid: bool,
     form: NewSimForm,
@@ -171,6 +166,7 @@ impl App {
             hover: Vec::new(),
             hover_at: None,
             tool: Tool::Draw,
+            editor: Editor::default(),
             speed: SPEEDS[4],
             grid: false,
             form: NewSimForm::with_random_seed(),
@@ -296,11 +292,13 @@ impl App {
             bounds,
             self.grid,
             allowed(self.state, Action::PanRightDrag),
+            self.editor.tool_selection,
             hover,
         );
 
         self.size = out.size;
         self.cursor = out.cursor_cell;
+        self.edit(ui.ctx(), out.press);
         let size_px = (out.size.0 as f32, out.size.1 as f32);
         if self.fit_pending && out.size.0 > 0 && out.size.1 > 0 {
             self.view = View::fit(bounds, size_px);
@@ -349,6 +347,57 @@ impl App {
             });
             self.hover_at = self.cursor;
             ui.ctx().request_repaint();
+        }
+    }
+
+    /// Draw, select, copy and paste, on the cells being edited.
+    fn edit(&mut self, ctx: &egui::Context, press: Option<Press>) {
+        let Sim::Editing(universe) = &mut self.sim else {
+            return;
+        };
+        let selected = self.editor.tool_selection;
+        // Only the select tool shows a selection, so only it has one.
+        if self.tool == Tool::Draw {
+            self.editor.tool_selection = None;
+        }
+        let action = match self.tool {
+            Tool::Draw => Action::Draw,
+            Tool::Select => Action::Select,
+        };
+        let press = press.filter(|_| allowed(self.state, action));
+        if self.editor.press(universe, self.tool, press) {
+            self.rendered = None;
+        }
+        // The shortcuts are not for the canvas while a dialog or a text field
+        // has the keyboard.
+        let keyboard_taken =
+            ctx.memory(|m| m.top_modal_layer()).is_some() || ctx.text_edit_focused();
+        if allowed(self.state, Action::EditCells) && !keyboard_taken {
+            for event in ctx.input(|i| i.events.clone()) {
+                match event {
+                    egui::Event::Copy => {
+                        if let Some(text) = self.editor.copy(universe) {
+                            ctx.copy_text(text);
+                        }
+                    }
+                    egui::Event::Paste(text) => {
+                        let Some(at) = self.cursor else {
+                            continue;
+                        };
+                        match self.editor.paste(universe, &text, at) {
+                            Ok(_) => self.rendered = None,
+                            Err(e) => {
+                                let reason = describe_rle_error(e);
+                                self.error = Some(format!("Could not paste: {reason}"));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if self.editor.tool_selection != selected {
+            ctx.request_repaint();
         }
     }
 
@@ -423,6 +472,7 @@ impl App {
         self.frame = None;
         self.frame_is_new = false;
         self.history.clear();
+        self.editor.clear();
         self.hover.clear();
         self.hover_at = None;
     }
@@ -593,6 +643,7 @@ mod tests {
     use std::time::Instant;
 
     use eframe::egui::{Pos2, RawInput, Vec2};
+    use life_core::Rect;
     use life_core::soup::Symmetry;
 
     const BLOCK: [Cell; 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
@@ -606,7 +657,12 @@ mod tests {
         run_frame_with(ctx, app, Vec::new());
     }
 
-    fn run_frame_with(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) {
+    /// Returns what the frame asked of the platform.
+    fn run_frame_with(
+        ctx: &egui::Context,
+        app: &mut App,
+        events: Vec<egui::Event>,
+    ) -> Vec<egui::OutputCommand> {
         let input = RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 Pos2::ZERO,
@@ -615,8 +671,10 @@ mod tests {
             events,
             ..Default::default()
         };
-        ctx.run_ui(input, |ui| app.show(ui))
-            .drop_without_applying_deltas();
+        let output = ctx.run_ui(input, |ui| app.show(ui));
+        let commands = output.platform_output.commands.clone();
+        output.drop_without_applying_deltas();
+        commands
     }
 
     /// Runs frames until `done` holds.
@@ -955,5 +1013,275 @@ mod tests {
         assert_eq!(labels[0], "1/s");
         assert_eq!(labels[8], "Instant");
         assert_eq!(app().speed, Speed::PerSecond(30));
+    }
+
+    /// Two points of the canvas, far enough apart to be a drag.
+    const FROM: Pos2 = Pos2::new(200.0, 250.0);
+    const TO: Pos2 = Pos2::new(600.0, 350.0);
+    const GLIDER_RLE: &str = "bo$2bo$3o!";
+
+    /// An app editing `cells`, with no dialog, laid out.
+    fn editing(cells: &[Cell]) -> (egui::Context, App) {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        app.form_open = false;
+        app.set_editing(cells);
+        for _ in 0..3 {
+            run_frame(&ctx, &mut app);
+        }
+        (ctx, app)
+    }
+
+    /// Moves the pointer to `pos`; the cell there.
+    fn point(ctx: &egui::Context, app: &mut App, pos: Pos2) -> Cell {
+        run_frame_with(ctx, app, vec![egui::Event::PointerMoved(pos)]);
+        app.cursor.expect("over the canvas")
+    }
+
+    fn button(pos: Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Presses at `from`, moves to `to` and releases, a frame for each.
+    fn drag(ctx: &egui::Context, app: &mut App, by: egui::PointerButton, from: Pos2, to: Pos2) {
+        point(ctx, app, from);
+        run_frame_with(ctx, app, vec![button(from, by, true)]);
+        run_frame_with(ctx, app, vec![egui::Event::PointerMoved(to)]);
+        run_frame_with(ctx, app, vec![button(to, by, false)]);
+        run_frame(ctx, app);
+    }
+
+    fn universe(app: &App) -> &Universe {
+        let Sim::Editing(u) = &app.sim else {
+            panic!("not editing")
+        };
+        u
+    }
+
+    fn line(from: Cell, to: Cell) -> Vec<Cell> {
+        let mut u = Universe::new();
+        Editor::default().drag_draw(&mut u, from, to, true);
+        u.cells()
+    }
+
+    fn drawn_white(app: &App) -> bool {
+        app.rgba.chunks(4).any(|p| p == crate::render::WHITE)
+    }
+
+    use egui::PointerButton::{Middle, Primary, Secondary};
+
+    #[test]
+    fn left_drag_draws_and_right_drag_erases() {
+        let (ctx, mut app) = editing(&[]);
+        let (a, b) = (point(&ctx, &mut app, FROM), point(&ctx, &mut app, TO));
+        let view = app.view;
+        drag(&ctx, &mut app, Primary, FROM, TO);
+        assert_eq!(universe(&app).cells(), line(a, b));
+        assert_eq!(app.view, view);
+        assert!(drawn_white(&app), "not redrawn");
+        drag(&ctx, &mut app, Secondary, FROM, TO);
+        assert_eq!(population(&app), 0);
+        assert_eq!(app.view, view, "right drag must not pan while editing");
+        assert!(!drawn_white(&app), "not redrawn");
+    }
+
+    #[test]
+    fn a_click_draws_one_cell() {
+        let (ctx, mut app) = editing(&[]);
+        let a = point(&ctx, &mut app, FROM);
+        let click = vec![button(FROM, Primary, true), button(FROM, Primary, false)];
+        run_frame_with(&ctx, &mut app, click);
+        assert_eq!(universe(&app).cells(), [a]);
+        run_frame(&ctx, &mut app);
+        let b = point(&ctx, &mut app, TO);
+        run_frame_with(&ctx, &mut app, vec![button(TO, Primary, true)]);
+        run_frame_with(&ctx, &mut app, vec![button(TO, Primary, false)]);
+        // Two strokes, not one line between them.
+        assert_eq!(population(&app), 2);
+        assert!(universe(&app).get(b));
+    }
+
+    #[test]
+    fn a_drag_stops_at_the_edge_of_the_canvas() {
+        let (ctx, mut app) = editing(&[]);
+        // The toolbar is above the canvas.
+        let top = app
+            .view
+            .cell_at((app.size.0 as f32, app.size.1 as f32), (0.0, 0.0));
+        drag(&ctx, &mut app, Primary, FROM, Pos2::new(200.0, 1.0));
+        let bounds = universe(&app).bounds().expect("drawn");
+        assert_eq!(bounds.y0, top.1);
+    }
+
+    #[test]
+    fn middle_drag_pans_and_draws_nothing() {
+        let (ctx, mut app) = editing(&[]);
+        let view = app.view;
+        drag(&ctx, &mut app, Middle, FROM, TO);
+        assert_ne!(app.view, view);
+        assert_eq!(population(&app), 0);
+    }
+
+    #[test]
+    fn select_tool_drag_selects_and_edits_nothing() {
+        let (ctx, mut app) = editing(&[]);
+        app.tool = Tool::Select;
+        let (a, b) = (point(&ctx, &mut app, FROM), point(&ctx, &mut app, TO));
+        let expected = Some(Rect {
+            x0: a.0,
+            y0: a.1,
+            x1: b.0,
+            y1: b.1,
+        });
+        for (by, from, to) in [(Primary, FROM, TO), (Secondary, TO, FROM)] {
+            app.editor.clear();
+            drag(&ctx, &mut app, by, from, to);
+            assert_eq!(app.editor.tool_selection, expected, "{by:?}");
+            assert_eq!(population(&app), 0);
+        }
+    }
+
+    #[test]
+    fn the_selection_is_outlined() {
+        let (ctx, mut app) = editing(&BLOCK);
+        let outlined = |app: &mut App| {
+            let input = RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(800.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| app.show(ui));
+            let found = output.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.color == canvas::SELECTION),
+            );
+            output.drop_without_applying_deltas();
+            found
+        };
+        assert!(!outlined(&mut app));
+        app.tool = Tool::Select;
+        app.editor.begin_select((0, 0));
+        assert!(outlined(&mut app));
+    }
+
+    #[test]
+    fn copy_puts_the_selection_on_the_clipboard() {
+        let (ctx, mut app) = editing(&BLOCK);
+        let copied = |commands: Vec<egui::OutputCommand>| {
+            commands.into_iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            })
+        };
+        let none = run_frame_with(&ctx, &mut app, vec![egui::Event::Copy]);
+        assert_eq!(copied(none), None);
+        app.tool = Tool::Select;
+        app.editor.begin_select((-5, -5));
+        app.editor.drag_select((5, 5));
+        let commands = run_frame_with(&ctx, &mut app, vec![egui::Event::Copy]);
+        let text = copied(commands).expect("copied");
+        assert_eq!(life_core::rle::parse(&text).unwrap().cells.len(), 4);
+    }
+
+    #[test]
+    fn paste_lands_at_the_cursor_redraws_and_starts() {
+        let (ctx, mut app) = editing(&[]);
+        let a = point(&ctx, &mut app, FROM);
+        let paste = egui::Event::Paste(GLIDER_RLE.into());
+        run_frame_with(&ctx, &mut app, vec![paste]);
+        assert!(app.error.is_none());
+        assert_eq!(population(&app), 5);
+        let bounds = universe(&app).bounds().unwrap();
+        assert_eq!((bounds.x0, bounds.y0), a);
+        run_frame(&ctx, &mut app);
+        assert!(drawn_white(&app), "not redrawn");
+        let cells = universe(&app).cells();
+        app.start(&ctx);
+        assert_eq!(app.start_cells, cells);
+    }
+
+    #[test]
+    fn paste_off_the_canvas_does_nothing() {
+        let (ctx, mut app) = editing(&[]);
+        run_frame_with(&ctx, &mut app, vec![egui::Event::Paste(GLIDER_RLE.into())]);
+        assert_eq!(population(&app), 0);
+    }
+
+    #[test]
+    fn paste_of_garbage_is_reported() {
+        let (ctx, mut app) = editing(&BLOCK);
+        point(&ctx, &mut app, FROM);
+        run_frame_with(&ctx, &mut app, vec![egui::Event::Paste("hello".into())]);
+        let message = app.error.clone().expect("an error");
+        assert!(message.starts_with("Could not paste: "), "{message}");
+        assert_eq!(population(&app), 4);
+    }
+
+    #[test]
+    fn a_dialog_takes_the_shortcuts_and_the_mouse() {
+        let (ctx, mut app) = editing(&[]);
+        point(&ctx, &mut app, FROM);
+        app.error = Some("something".into());
+        for _ in 0..2 {
+            run_frame(&ctx, &mut app);
+        }
+        let paste = egui::Event::Paste(GLIDER_RLE.into());
+        run_frame_with(&ctx, &mut app, vec![paste.clone()]);
+        assert_eq!(population(&app), 0);
+        app.error = None;
+        app.form_open = true;
+        for _ in 0..2 {
+            run_frame(&ctx, &mut app);
+        }
+        // Beside the dialog, on the dimmed canvas.
+        let beside = Pos2::new(20.0, 550.0);
+        run_frame_with(&ctx, &mut app, vec![egui::Event::PointerMoved(beside)]);
+        run_frame_with(&ctx, &mut app, vec![paste]);
+        run_frame_with(&ctx, &mut app, vec![button(beside, Primary, true)]);
+        run_frame_with(&ctx, &mut app, vec![button(beside, Primary, false)]);
+        assert_eq!(population(&app), 0);
+    }
+
+    #[test]
+    fn no_editing_after_start() {
+        let (ctx, mut app) = editing(&BLOCK);
+        app.tool = Tool::Select;
+        app.editor.begin_select((0, 0));
+        app.start(&ctx);
+        app.pause(true);
+        run_frame(&ctx, &mut app);
+        assert_eq!(app.editor.tool_selection, None);
+        let view = app.view;
+        drag(&ctx, &mut app, Primary, FROM, TO);
+        assert_eq!(app.editor.tool_selection, None);
+        assert_eq!(app.view, view);
+        drag(&ctx, &mut app, Secondary, FROM, TO);
+        assert_ne!(app.view, view, "right drag pans once started");
+        app.tool = Tool::Draw;
+        point(&ctx, &mut app, FROM);
+        run_frame_with(&ctx, &mut app, vec![egui::Event::Paste(GLIDER_RLE.into())]);
+        app.pause(false);
+        run_until(&ctx, &mut app, |a| a.state == State::Finished);
+        drag(&ctx, &mut app, Primary, FROM, TO);
+        run_frame_with(&ctx, &mut app, vec![egui::Event::Paste(GLIDER_RLE.into())]);
+        assert_eq!(population(&app), 4);
+    }
+
+    #[test]
+    fn the_selection_goes_with_the_draw_tool_and_a_new_simulation() {
+        let (ctx, mut app) = editing(&BLOCK);
+        app.tool = Tool::Select;
+        app.editor.begin_select((0, 0));
+        app.set_editing(&BLOCK);
+        assert_eq!(app.editor.tool_selection, None);
+        app.editor.begin_select((0, 0));
+        app.tool = Tool::Draw;
+        run_frame(&ctx, &mut app);
+        assert_eq!(app.editor.tool_selection, None);
     }
 }

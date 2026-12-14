@@ -1,6 +1,7 @@
 mod app;
 mod canvas;
 mod dialogs;
+mod edit;
 mod render;
 mod view;
 mod worker;
