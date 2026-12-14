@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use crate::classifier::{Census, Classifier};
 use crate::pattern::{PatternKey, ShapeCache};
-use crate::sim::{EVICT_DELAY, Outcome, RunResult};
+use crate::sim::{EVICT_DELAY, Outcome, RunResult, run_live};
 use crate::{Cell, STEP_LIMIT, Universe};
 
 /// The lag at which the population must repeat.
@@ -47,9 +47,11 @@ struct Carry {
 
 /// Runs `cells` to the stop rule like [`crate::sim::run_live`], but with the
 /// classifier attached only for checks. The outcome and census are the live
-/// run's; the generation may be later. A run that reaches [`STEP_LIMIT`]
-/// outside a check has only its evicted ships in the census. Returns the
-/// cache for the next run.
+/// run's; the generation may be later. A check notices settling later than a
+/// live run would, so a soup that settles shortly before [`STEP_LIMIT`] could
+/// look unsettled: every run that reaches the limit is therefore run again
+/// with `run_live`, whose result is returned. Returns the cache for the next
+/// run.
 pub fn run_fast(cells: &[Cell], cache: ShapeCache) -> (RunResult, ShapeCache) {
     let mut u = Universe::from_cells(cells.iter().copied());
     let initial_population = u.population();
@@ -69,7 +71,7 @@ pub fn run_fast(cells: &[Cell], cache: ShapeCache) -> (RunResult, ShapeCache) {
         history.push_back(u.population() + carry.evicted_cells);
         loop {
             if u.generation() >= STEP_LIMIT {
-                break 'run (Outcome::StepLimit, carry.evicted.clone());
+                break 'run (Outcome::StepLimit, Census::new());
             }
             u.step();
             if history.len() == HISTORY {
@@ -85,6 +87,9 @@ pub fn run_fast(cells: &[Cell], cache: ShapeCache) -> (RunResult, ShapeCache) {
             }
         }
     };
+    if outcome == Outcome::StepLimit {
+        return run_live(cells, carry.cache);
+    }
     let result = RunResult {
         outcome,
         generation: u.generation(),
@@ -136,11 +141,11 @@ mod tests {
     use crate::catalogue::Catalogue;
     use crate::rle;
     use crate::shape::translate;
-    use crate::sim::{Outcome, run_live};
     use crate::soup::{SoupKind, SoupSpec, Symmetry, Template, generate};
 
     const BLOCK: &str = "2o$2o!";
     const R_PENTOMINO: &str = "b2o$2o$bo!";
+    const GLIDER: &str = "bo$2bo$3o!";
     const GOSPER_GUN: &str = "24bo$22bobo$12b2o6b2o12b2o$11bo3bo4b2o12b2o$2o8bo5bo3b2o$2o8bo3bob2o4bobo$10bo5bo7bo$11bo3bo$12b2o!";
 
     fn at(text: &str, x: i32, y: i32) -> Vec<Cell> {
@@ -249,5 +254,23 @@ mod tests {
         println!("gosper gun: {:?}", start.elapsed());
         assert_eq!(r.outcome, Outcome::StepLimit);
         assert_eq!(r.generation, STEP_LIMIT);
+    }
+
+    #[test]
+    fn settling_just_before_the_limit_matches_live() {
+        // The glider reaches the block late enough that the live run settles
+        // shortly before the step limit, too close for a check to notice.
+        let d = 12_442;
+        let mut cells = at(GLIDER, 0, 0);
+        cells.extend(at(BLOCK, 2 + d + 3, 2 + d));
+        let (a, b) = (live(&cells), fast(&cells));
+        assert_eq!(a.outcome, Outcome::Settled, "live at {}", a.generation);
+        assert_eq!(
+            (b.outcome, &b.census),
+            (a.outcome, &a.census),
+            "live at {}, fast at {}",
+            a.generation,
+            b.generation
+        );
     }
 }
