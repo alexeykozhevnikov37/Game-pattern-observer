@@ -1,6 +1,7 @@
 //! The headless runner: many soups on many threads, pattern statistics
 //! accumulated per kind of soup, and the unsettled soups saved (spec §10).
 
+use std::fs;
 use std::hash::{BuildHasher, RandomState};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -21,6 +22,9 @@ use life_core::stats::{StatsFile, write_unsettled};
 
 /// Exit code for an argument, catalogue or statistics file error.
 const BAD_INPUT: u8 = 2;
+
+/// Most worker threads: many more would fail to start in the middle of a run.
+const MAX_THREADS: usize = 1024;
 
 /// Run many soups and collect statistics of the patterns they leave.
 #[derive(Parser)]
@@ -49,7 +53,7 @@ struct Args {
     /// Number of soups to run.
     #[arg(long)]
     soups: u64,
-    /// Worker threads [default: one per processor].
+    /// Worker threads, at most 1024 [default: one per processor].
     #[arg(long)]
     threads: Option<NonZeroUsize>,
     /// Base seed of the run [default: random].
@@ -109,15 +113,27 @@ fn main() -> ExitCode {
 fn run(args: &Args) -> Result<ExitCode, String> {
     let kind = soup_kind(args)?;
     validate(&kind)?;
+    if let Some(threads) = args.threads.filter(|t| t.get() > MAX_THREADS) {
+        return Err(format!(
+            "--threads must be at most {MAX_THREADS} (got {threads})"
+        ));
+    }
     let out = args.out.as_path();
     if out.exists() && !out.is_dir() {
         return Err(format!("{} is not a directory", out.display()));
     }
     // A limit set for a test would not belong in the statistics.
     let keep_stats = args.step_limit_for_test.is_none();
+    let stats_path = keep_stats.then(|| StatsFile::path(out, &kind));
     if keep_stats {
         // Only to refuse a bad file now rather than after the run.
         load_stats(out, &kind)?;
+    }
+    // Before the catalogue may be written. A directory that does not exist
+    // yet is checked once it has been made.
+    let existed = out.is_dir();
+    if existed {
+        check_writable(out, stats_path.as_deref())?;
     }
     let catalogue_path = args
         .catalogue
@@ -131,7 +147,10 @@ fn run(args: &Args) -> Result<ExitCode, String> {
         };
         format!("catalogue {}: {why}", catalogue_path.display())
     })?;
-    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    if !existed {
+        check_writable(out, stats_path.as_deref())?;
+    }
 
     let job = Job {
         kind,
@@ -148,12 +167,9 @@ fn run(args: &Args) -> Result<ExitCode, String> {
         .map_or(1, NonZeroUsize::get);
     let totals = run_soups(&job, threads);
 
-    // Saved before printing, and read again in case another run has saved.
+    // Saved before printing.
     let saved = if keep_stats {
-        load_stats(out, &job.kind).and_then(|mut file| {
-            file.merge(&totals);
-            file.save(out).map_err(|e| stats_error(out, &job.kind, e))
-        })
+        save_totals(out, &totals)
     } else {
         Ok(())
     };
@@ -226,6 +242,38 @@ fn load_stats(out: &Path, kind: &SoupKind) -> Result<StatsFile, String> {
 fn stats_error(out: &Path, kind: &SoupKind, e: impl std::fmt::Display) -> String {
     let path = StatsFile::path(out, kind);
     format!("statistics file {}: {e}", path.display())
+}
+
+/// Checks that `out` takes a new file, leaving nothing behind, and that the
+/// statistics file, if one is kept, is not read-only.
+fn check_writable(out: &Path, stats: Option<&Path>) -> Result<(), String> {
+    if let Some(path) = stats
+        && fs::metadata(path).is_ok_and(|m| m.permissions().readonly())
+    {
+        return Err(format!("statistics file {} is read-only", path.display()));
+    }
+    let probe = out.join(format!(".life-observer-probe-{}", std::process::id()));
+    fs::File::create_new(&probe)
+        .and_then(|_| fs::remove_file(&probe))
+        .map_err(|e| format!("cannot write in {}: {e}", out.display()))
+}
+
+/// Adds the totals of this run to the statistics file, which is read again in
+/// case another run has saved since the start. If that fails, the totals go to
+/// a file of their own, named in the error.
+fn save_totals(out: &Path, totals: &StatsFile) -> Result<(), String> {
+    let kind = &totals.soup;
+    let saved = load_stats(out, kind).and_then(|mut file| {
+        file.merge(totals);
+        file.save(out).map_err(|e| stats_error(out, kind, e))
+    });
+    saved.map_err(|why| match totals.save_unsaved(out) {
+        Ok(path) => format!(
+            "{why}\nthe totals of this run alone are in {}",
+            path.display()
+        ),
+        Err(e) => format!("{why}\nthe totals of this run could not be written either: {e}"),
+    })
 }
 
 /// A base seed that differs from run to run.
@@ -314,5 +362,80 @@ fn print_summary(base_seed: u64, totals: &StatsFile, catalogue: &Catalogue) {
             stat.occurrences,
             totals.per_cell(stat.occurrences)
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    fn kind() -> SoupKind {
+        SoupKind {
+            template: Template::Rect { m: 8, n: 8, p: 0.5 },
+            symmetry: Symmetry::None,
+        }
+    }
+
+    fn stats_of(soups: u64) -> StatsFile {
+        let mut stats = StatsFile::new(&kind());
+        stats.soups_run = soups;
+        stats.soups_unsettled = soups;
+        stats
+    }
+
+    /// The error names a side file that holds `stats_of(7)`.
+    fn assert_kept(out: &Path, error: &str) {
+        let name = format!(
+            "stats-{}.unsaved-{}.json",
+            kind().slug(),
+            std::process::id()
+        );
+        assert!(error.contains(&name), "{error}");
+        let copy = tempfile::tempdir().expect("a temporary directory");
+        let path = StatsFile::path(copy.path(), &kind());
+        fs::copy(out.join(&name), &path).expect("the side file exists");
+        assert_eq!(load_stats(copy.path(), &kind()), Ok(stats_of(7)));
+    }
+
+    #[test]
+    fn totals_are_kept_when_the_file_cannot_be_read() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = StatsFile::path(dir.path(), &kind());
+        fs::write(&path, "{").expect("written");
+        let error = save_totals(dir.path(), &stats_of(7)).expect_err("refused");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "{");
+        assert_kept(dir.path(), &error);
+    }
+
+    #[test]
+    fn totals_are_kept_when_the_file_cannot_be_saved() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        save_totals(dir.path(), &stats_of(2)).expect("saved");
+        // A directory where `StatsFile::save` puts its temporary file.
+        let path = StatsFile::path(dir.path(), &kind());
+        let mut temporary = path.clone().into_os_string();
+        temporary.push(format!(".{}.tmp", std::process::id()));
+        fs::create_dir(temporary).expect("created");
+        let error = save_totals(dir.path(), &stats_of(7)).expect_err("not saved");
+        assert_eq!(load_stats(dir.path(), &kind()), Ok(stats_of(2)));
+        assert_kept(dir.path(), &error);
+    }
+
+    #[test]
+    fn writable_check_leaves_nothing() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let stats = StatsFile::path(dir.path(), &kind());
+        assert_eq!(check_writable(dir.path(), Some(&stats)), Ok(()));
+        assert_eq!(fs::read_dir(dir.path()).expect("listed").count(), 0);
+    }
+
+    #[test]
+    fn directory_that_takes_no_new_file_is_refused() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let missing = dir.path().join("missing");
+        let error = check_writable(&missing, None).expect_err("refused");
+        assert!(error.contains("missing"), "{error}");
     }
 }

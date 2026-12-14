@@ -167,6 +167,10 @@ fn rejects_bad_arguments() {
             "--threads",
         ),
         ("--template hexagon", "--template"),
+        (
+            "--template rect --m 16 --n 16 --p 0.5 --threads 1000000",
+            "--threads must be at most 1024",
+        ),
     ];
     for (args, message) in cases {
         let stderr = fail(dir.path(), &format!("{args} --soups 5"));
@@ -203,6 +207,29 @@ fn bad_files_are_refused_and_nothing_is_written() {
     assert_eq!(output.status.code(), Some(2));
     assert!(text(&output.stderr).contains("taken"));
     assert_eq!(files(dir.path()), ["taken"]);
+}
+
+#[test]
+fn read_only_stats_file_is_refused_before_the_run() {
+    let dir = scratch();
+    succeed(dir.path(), &format!("{RECT} --soups 5 --seed 1"));
+    let path = dir.path().join(RECT_STATS);
+    let before = fs::read_to_string(&path).expect("read");
+    let names = files(dir.path());
+    let writable = fs::metadata(&path).expect("metadata").permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&path, read_only).expect("made read-only");
+
+    let stderr = fail(dir.path(), &format!("{RECT} --soups 5 --seed 2"));
+
+    fs::set_permissions(&path, writable).expect("made writable");
+    assert!(
+        stderr.contains(RECT_STATS) && stderr.contains("read-only"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read_to_string(&path).expect("read"), before);
+    assert_eq!(files(dir.path()), names);
 }
 
 #[test]

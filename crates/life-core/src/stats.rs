@@ -162,13 +162,12 @@ impl StatsFile {
     /// leave it half written.
     pub fn save(&self, dir: &Path) -> Result<(), StatsError> {
         let path = Self::path(dir, &self.soup);
-        let text = serde_json::to_string_pretty(self).expect("statistics serialise");
         // Named after the process, so that two runs do not share it.
         let mut temporary = OsString::from(&path);
         temporary.push(format!(".{}.tmp", std::process::id()));
         fs::File::create(&temporary)
             .and_then(|mut file| {
-                file.write_all(text.as_bytes())?;
+                file.write_all(self.to_json().as_bytes())?;
                 file.sync_all()
             })
             .and_then(|()| fs::rename(&temporary, &path))
@@ -177,6 +176,23 @@ impl StatsFile {
                 let _ = fs::remove_file(&temporary);
                 StatsError::Io(e)
             })
+    }
+
+    /// Writes these statistics to a new file beside the one of their kind,
+    /// for when they cannot be merged into it, and returns its path.
+    pub fn save_unsaved(&self, dir: &Path) -> io::Result<PathBuf> {
+        let path = dir.join(format!(
+            "stats-{}.unsaved-{}.json",
+            self.soup.slug(),
+            std::process::id()
+        ));
+        fs::create_dir_all(dir)?;
+        fs::File::create_new(&path)?.write_all(self.to_json().as_bytes())?;
+        Ok(path)
+    }
+
+    fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("statistics serialise")
     }
 
     /// Occurrences per starting cell of the settled soups.
