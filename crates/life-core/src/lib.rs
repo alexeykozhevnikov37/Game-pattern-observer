@@ -1,6 +1,8 @@
 //! Shared core of the Game of Life observer (rule B3/S23, unbounded plane).
 
 pub mod engine;
+pub mod rle;
+pub mod shape;
 
 pub use engine::{TileCoord, Universe};
 
