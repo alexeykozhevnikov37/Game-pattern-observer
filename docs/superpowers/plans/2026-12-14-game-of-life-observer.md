@@ -30,7 +30,7 @@ Each is the builder's call and may be changed on review.
 2. **Template axes:** in "m×n", m is the width (x) and n the height (y).
 3. **Maximum template sizes:** m, n ≤ 4000; r ≤ 2000; line count ≤ 10,000; p in [0, 1]; m, n, r ≥ 1.
 4. **Classifier model:** tracked objects + loose cells (Task 6). Cells of a tracked object are never regrouped while its prediction holds, which is what makes a pulsar one pattern in every phase.
-5. **Grouping cadence (the §3 large-soup deferral):** tracked objects are verified every tick. Loose cells are regrouped every tick while there are at most 20,000 of them, otherwise every 16th tick. Groups larger than 256 cells are solo-tested only on ticks where `generation % 64 == 0`.
+5. **Grouping cadence (the §3 large-soup deferral):** tracked objects are verified every tick. Loose cells are regrouped every tick while there are at most 20,000 of them, otherwise on generations that are a multiple of 64. Groups larger than 256 cells are solo-tested only on ticks where `generation % 64 == 0`.
 6. **Shape cache:** keyed by the translation-normalised cell list; lives for a whole headless worker thread, not one soup, because a verdict depends only on the shape.
 7. **Ship boundary:** for a ship, the bounding box of its current phase (gives the spec's glider 3×3 and LWSS 5×4); for everything else the bounding box of the union of phases.
 8. **Safety margin (§7):** see Task 7. The gap is exactly the derived minimum: 3 along an orthogonal direction, 5 along a diagonal one, checked at every phase. No extra slack (owner's decision).
@@ -635,7 +635,7 @@ CLI (`life-headless`):
 
 Parameters a template does not use are rejected; missing ones are reported by name; `soup::validate` runs before anything else. Exit code 2 on any argument, catalogue or stats-file error, with the message on stderr and nothing written.
 
-Running: `std::thread::scope` with `--threads` workers pulling soup indices from an `AtomicU64`; soup i uses `derive_seed(base, i)`; each worker owns one `ShapeCache` and one `StatsFile::new`, merged at the end into `load_or_new` and saved once. Unsettled soups are written as they occur. The totals do not depend on the thread count.
+Running: `std::thread::scope` with `--threads` workers pulling soup indices from an `AtomicU64`; soup i uses `derive_seed(base, i)`; each worker owns one `ShapeCache` and one `StatsFile::new`, whose counts it hands over about once a minute and at the end; the main thread merges them into `load_or_new` and saves about once a minute (checkpoints) and at the end, so a stopped run loses only its last soups. A checkpoint that cannot be saved is kept for the next; what is still unsaved at the end goes to the side file. A soup that panics is reported and not counted. Unsettled soups are written as they occur. The totals do not depend on the thread count.
 
 Summary printed to stdout: base seed, soups run / settled / unsettled, then a table sorted by occurrences descending: name (catalogue name or `unknown <label>`), category, period, occurrences, per-cell figure (`{:.3e}`).
 

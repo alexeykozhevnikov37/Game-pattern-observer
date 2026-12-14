@@ -11,13 +11,15 @@
 //! | huge_soup_fast           | <= 60 s      | 26.7 s           | 16.3 s         |
 //! | huge_soup_live_overhead  | <= 5x bare   | 59.6x (94.4 s / 1.58 s) | 20.6x (33.4 s / 1.62 s) |
 //!
-//! Two budgets are missed. Stepping the bare universe alone to where
-//! `run_fast` stops takes about 15 ms per 16x16 soup (about 65 soups/s), so
-//! 2,000 soups/s is out of reach of the 64x64-tile engine whatever the
-//! classifier costs; the classifier (regroup: `links` and union-find about
-//! a third, solo tests of new shapes about a third) adds about 3x on top in
-//! `run_fast`. In the huge soup the per-tick verification of tracked objects
-//! and the slow regroups of over a million loose cells are what remain.
+//! Two budgets are missed. Over 300 tiny 16x16 soups `run_fast` takes about
+//! 67 ms per soup, stopping at generation 684 on average; about 37 ms of that
+//! is the classifier (regroup: `links` and union-find about a third, solo
+//! tests of new shapes about a third) and the rest is stepping. Most of the
+//! stepping cost of a lone small pattern is `Universe::step` running the full
+//! tile kernel on empty neighbour tiles, which is a cost of the current
+//! kernel rather than of 64x64 tiles as such. In the huge soup
+//! the per-tick verification of tracked objects and the slow regroups of over
+//! a million loose cells are what remain.
 
 use std::time::{Duration, Instant};
 

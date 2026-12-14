@@ -330,10 +330,11 @@ impl Default for ShapeCache {
 impl ShapeCache {
     /// A cache holding at most `limit` shapes (at least 2).
     pub fn with_limit(limit: usize) -> Self {
+        let limit = limit.max(2);
         ShapeCache {
             recent: FxHashMap::default(),
             older: FxHashMap::default(),
-            generation_limit: (limit / 2).max(1),
+            generation_limit: limit / 2,
         }
     }
 
@@ -372,6 +373,7 @@ impl ShapeCache {
             .count()
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
