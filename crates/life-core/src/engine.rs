@@ -1,0 +1,482 @@
+//! Unbounded B3/S23 universe stored as sparse 64×64 bit tiles.
+//!
+//! A tile holds one `u64` per row, bit `i` being column `i`. Only tiles with
+//! live cells are kept, and a step recomputes only the tiles that changed (or
+//! were edited) together with their eight neighbours.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::{Cell, Rect};
+
+/// Position of a tile: `(x >> 6, y >> 6)`.
+pub type TileCoord = (i32, i32);
+
+const SIZE: usize = 64;
+
+type Tile = [u64; SIZE];
+
+const EMPTY: Tile = [0; SIZE];
+
+/// The set of live cells and the number of steps taken.
+#[derive(Clone, Default)]
+pub struct Universe {
+    /// Never holds an empty tile.
+    tiles: HashMap<TileCoord, Tile>,
+    /// Tiles whose content the last step changed, sorted.
+    changed: Vec<TileCoord>,
+    /// Tiles edited since the last step.
+    edited: HashSet<TileCoord>,
+    generation: u64,
+    population: u64,
+}
+
+impl Universe {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn from_cells(cells: impl IntoIterator<Item = Cell>) -> Self {
+        let mut universe = Self::new();
+        for c in cells {
+            universe.set(c, true);
+        }
+        universe
+    }
+
+    pub fn get(&self, c: Cell) -> bool {
+        let (t, row, bit) = locate(c);
+        self.tiles.get(&t).is_some_and(|tile| tile[row] & bit != 0)
+    }
+
+    pub fn set(&mut self, c: Cell, alive: bool) {
+        if self.get(c) == alive {
+            return;
+        }
+        let (t, row, bit) = locate(c);
+        let tile = self.tiles.entry(t).or_insert(EMPTY);
+        tile[row] ^= bit;
+        if alive {
+            self.population += 1;
+        } else {
+            self.population -= 1;
+            if *tile == EMPTY {
+                self.tiles.remove(&t);
+            }
+        }
+        self.edited.insert(t);
+    }
+
+    pub fn remove(&mut self, cells: &[Cell]) {
+        for &c in cells {
+            self.set(c, false);
+        }
+    }
+
+    /// Advances the universe by one generation.
+    pub fn step(&mut self) {
+        // A tile can differ from its present content only if it or one of its
+        // neighbours changed in the last step or has been edited since.
+        let mut active: Vec<TileCoord> = self
+            .changed
+            .iter()
+            .chain(&self.edited)
+            .flat_map(|&t| neighbourhood(t))
+            .collect();
+        active.sort_unstable();
+        active.dedup();
+
+        let updates: Vec<(TileCoord, Tile)> = active
+            .into_iter()
+            .filter_map(|t| self.next_tile(t).map(|next| (t, next)))
+            .collect();
+
+        self.changed.clear();
+        self.edited.clear();
+        for (t, next) in updates {
+            let old = if next == EMPTY {
+                self.tiles.remove(&t)
+            } else {
+                self.tiles.insert(t, next)
+            };
+            self.population += count(&next);
+            self.population -= old.as_ref().map_or(0, count);
+            self.changed.push(t);
+        }
+        self.generation += 1;
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Number of live cells.
+    pub fn population(&self) -> u64 {
+        self.population
+    }
+
+    /// All live cells, sorted ascending as `(x, y)` tuples.
+    pub fn cells(&self) -> Vec<Cell> {
+        let mut out = Vec::with_capacity(self.population as usize);
+        for (&t, tile) in &self.tiles {
+            push_cells(t, tile, &mut out);
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// The smallest rectangle holding every live cell.
+    pub fn bounds(&self) -> Option<Rect> {
+        self.tiles
+            .iter()
+            .map(|(&t, tile)| tile_bounds(t, tile))
+            .reduce(|a, b| Rect {
+                x0: a.x0.min(b.x0),
+                y0: a.y0.min(b.y0),
+                x1: a.x1.max(b.x1),
+                y1: a.y1.max(b.y1),
+            })
+    }
+
+    /// Tiles whose content differs from before the last [`step`](Self::step),
+    /// including tiles that became empty. Sorted ascending.
+    pub fn changed_tiles(&self) -> &[TileCoord] {
+        &self.changed
+    }
+
+    /// Appends the live cells of tile `t` to `out`, row by row.
+    pub fn tile_cells(&self, t: TileCoord, out: &mut Vec<Cell>) {
+        if let Some(tile) = self.tiles.get(&t) {
+            push_cells(t, tile, out);
+        }
+    }
+
+    /// Max of x*u.0 + y*u.1 over live cells for which skip(cell) is false.
+    pub fn max_projection(&self, u: (i32, i32), skip: &dyn Fn(Cell) -> bool) -> Option<i32> {
+        // The best any cell of a tile could reach: its most favourable corner.
+        let reach = |u: i32| if u > 0 { u * (SIZE as i32 - 1) } else { 0 };
+        let mut order: Vec<(i32, TileCoord)> = self
+            .tiles
+            .keys()
+            .map(|&t| {
+                let (x, y) = origin(t);
+                let bound = x * u.0 + y * u.1 + reach(u.0) + reach(u.1);
+                (bound, t)
+            })
+            .collect();
+        order.sort_unstable_by(|a, b| b.cmp(a));
+
+        let mut best = None;
+        let mut cells = Vec::new();
+        for (bound, t) in order {
+            if best.is_some_and(|b| bound <= b) {
+                break;
+            }
+            cells.clear();
+            self.tile_cells(t, &mut cells);
+            for &(x, y) in &cells {
+                let p = x * u.0 + y * u.1;
+                if best.is_none_or(|b| p > b) && !skip((x, y)) {
+                    best = Some(p);
+                }
+            }
+        }
+        best
+    }
+
+    /// The next content of tile `t`, or `None` if it stays as it is.
+    fn next_tile(&self, t: TileCoord) -> Option<Tile> {
+        let around = neighbourhood(t).map(|n| self.tiles.get(&n));
+        let current = around[4].unwrap_or(&EMPTY);
+        if around.iter().all(Option::is_none) {
+            return None;
+        }
+        let [nw, n, ne, w, c, e, sw, s, se] = around.map(|tile| tile.unwrap_or(&EMPTY));
+
+        // Rows -1..=64 of this tile, each with the same row of the tiles to
+        // the west and east.
+        let mut rows = [(0u64, 0u64, 0u64); SIZE + 2];
+        rows[0] = (nw[SIZE - 1], n[SIZE - 1], ne[SIZE - 1]);
+        for y in 0..SIZE {
+            rows[y + 1] = (w[y], c[y], e[y]);
+        }
+        rows[SIZE + 1] = (sw[0], s[0], se[0]);
+
+        let mut next = EMPTY;
+        for (y, out) in next.iter_mut().enumerate() {
+            *out = next_row(rows[y], rows[y + 1], rows[y + 2]);
+        }
+        (next != *current).then_some(next)
+    }
+}
+
+/// Applies B3/S23 to the 64 cells of the middle row at once. Each argument is a
+/// row as its (west, centre, east) words.
+fn next_row(above: (u64, u64, u64), mid: (u64, u64, u64), below: (u64, u64, u64)) -> u64 {
+    // Bit i of `west` is the cell left of column i, of `east` the one right.
+    let west = |(w, c, _): (u64, u64, u64)| (c << 1) | (w >> 63);
+    let east = |(_, c, e): (u64, u64, u64)| (c >> 1) | (e << 63);
+    // Adders: (sum, carry) of the neighbours in each row.
+    let full = |a: u64, b: u64, c: u64| (a ^ b ^ c, (a & b) | (c & (a ^ b)));
+
+    let (s_above, k_above) = full(west(above), above.1, east(above));
+    let (s_below, k_below) = full(west(below), below.1, east(below));
+    let (l, r) = (west(mid), east(mid));
+    let (s_mid, k_mid) = (l ^ r, l & r);
+    let (ones, k_ones) = full(s_above, s_below, s_mid);
+
+    // The neighbour count is 2 or 3 exactly when one of the four carries of
+    // weight two is set.
+    let odd = (k_above ^ k_below) ^ (k_mid ^ k_ones);
+    let pair = (k_above & k_below) | (k_mid & k_ones);
+    let two_or_three = odd & !pair;
+
+    two_or_three & (ones | mid.1)
+}
+
+/// The 3×3 block of tiles around `t`, row by row, `t` itself in the middle.
+fn neighbourhood((x, y): TileCoord) -> [TileCoord; 9] {
+    std::array::from_fn(|i| (x + i as i32 % 3 - 1, y + i as i32 / 3 - 1))
+}
+
+/// The tile, row and column bit of a cell.
+fn locate((x, y): Cell) -> (TileCoord, usize, u64) {
+    ((x >> 6, y >> 6), (y & 63) as usize, 1 << (x & 63))
+}
+
+/// The cell in the top-left corner of a tile.
+fn origin((x, y): TileCoord) -> Cell {
+    (x << 6, y << 6)
+}
+
+fn count(tile: &Tile) -> u64 {
+    tile.iter().map(|row| u64::from(row.count_ones())).sum()
+}
+
+fn push_cells(t: TileCoord, tile: &Tile, out: &mut Vec<Cell>) {
+    let (x0, y0) = origin(t);
+    for (y, &row) in (y0..).zip(tile) {
+        let mut bits = row;
+        while bits != 0 {
+            out.push((x0 + bits.trailing_zeros() as i32, y));
+            bits &= bits - 1;
+        }
+    }
+}
+
+/// Bounding box of a non-empty tile.
+fn tile_bounds(t: TileCoord, tile: &Tile) -> Rect {
+    let (x0, y0) = origin(t);
+    let columns = tile.iter().fold(0, |all, row| all | row);
+    let first = tile.iter().position(|&row| row != 0).unwrap_or(0);
+    let last = tile.iter().rposition(|&row| row != 0).unwrap_or(0);
+    Rect {
+        x0: x0 + columns.trailing_zeros() as i32,
+        y0: y0 + first as i32,
+        x1: x0 + 63 - columns.leading_zeros() as i32,
+        y1: y0 + last as i32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// Reference implementation: count neighbours one by one.
+    fn naive_step(live: &BTreeSet<Cell>) -> BTreeSet<Cell> {
+        let mut counts: BTreeMap<Cell, u8> = BTreeMap::new();
+        for &(x, y) in live {
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    if (dx, dy) != (0, 0) {
+                        *counts.entry((x + dx, y + dy)).or_default() += 1;
+                    }
+                }
+            }
+        }
+        counts
+            .into_iter()
+            .filter(|&(c, n)| n == 3 || (n == 2 && live.contains(&c)))
+            .map(|(c, _)| c)
+            .collect()
+    }
+
+    /// Steps both implementations side by side and compares after every step.
+    fn assert_matches_naive(u: &mut Universe, steps: usize) {
+        let mut reference: BTreeSet<Cell> = u.cells().into_iter().collect();
+        for step in 1..=steps {
+            u.step();
+            reference = naive_step(&reference);
+            let expected: Vec<Cell> = reference.iter().copied().collect();
+            assert_eq!(u.cells(), expected, "cells differ after step {step}");
+            assert_eq!(u.population(), expected.len() as u64);
+        }
+    }
+
+    fn glider(x: i32, y: i32) -> Vec<Cell> {
+        [(1, 0), (2, 1), (0, 2), (1, 2), (2, 2)]
+            .map(|(dx, dy)| (x + dx, y + dy))
+            .to_vec()
+    }
+
+    fn block(x: i32, y: i32) -> [Cell; 4] {
+        [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)]
+    }
+
+    fn sorted(mut cells: Vec<Cell>) -> Vec<Cell> {
+        cells.sort_unstable();
+        cells
+    }
+
+    #[test]
+    fn blinker_oscillates() {
+        let mut u = Universe::from_cells([(0, 0), (1, 0), (2, 0)]);
+        u.step();
+        assert_eq!(u.cells(), vec![(1, -1), (1, 0), (1, 1)]);
+        assert_eq!(u.population(), 3);
+        assert_eq!(u.generation(), 1);
+    }
+
+    #[test]
+    fn glider_crosses_tile_edges() {
+        let mut u = Universe::from_cells(glider(60, 60));
+        for _ in 0..40 {
+            u.step();
+        }
+        assert_eq!(u.cells(), sorted(glider(70, 70)));
+    }
+
+    #[test]
+    fn negative_coordinates() {
+        let mut u = Universe::from_cells(glider(-70, -70));
+        assert_matches_naive(&mut u, 40);
+        assert_eq!(u.cells(), sorted(glider(-60, -60)));
+    }
+
+    #[test]
+    fn changed_tiles_empty_for_block() {
+        let mut u = Universe::from_cells(block(0, 0));
+        u.step();
+        assert!(u.changed_tiles().is_empty());
+    }
+
+    #[test]
+    fn changed_tiles_lists_blinker_tile() {
+        let mut u = Universe::from_cells([(10, 10), (11, 10), (12, 10)]);
+        u.step();
+        assert_eq!(u.changed_tiles(), [(0, 0)]);
+        u.step();
+        assert_eq!(u.changed_tiles(), [(0, 0)]);
+    }
+
+    #[test]
+    fn remove_and_population() {
+        let mut u = Universe::from_cells(block(0, 0));
+        u.remove(&[(0, 0), (1, 1), (9, 9)]);
+        assert_eq!(u.population(), 2);
+        assert!(!u.get((0, 0)));
+        assert!(!u.get((1, 1)));
+        assert!(u.get((1, 0)));
+    }
+
+    #[test]
+    fn set_counts_each_cell_once() {
+        let mut u = Universe::new();
+        u.set((-1, -1), true);
+        u.set((-1, -1), true);
+        assert_eq!(u.population(), 1);
+        u.set((-1, -1), false);
+        u.set((-1, -1), false);
+        assert_eq!(u.population(), 0);
+    }
+
+    #[test]
+    fn edits_wake_settled_tiles() {
+        // Blocks straddling a tile corner, left long enough to be skipped.
+        let mut u = Universe::from_cells(block(63, 63));
+        u.step();
+        u.step();
+        u.set((65, 63), true);
+        assert_matches_naive(&mut u, 10);
+
+        let mut u = Universe::from_cells(block(63, 63));
+        u.step();
+        u.step();
+        u.remove(&[(63, 63)]);
+        assert_matches_naive(&mut u, 10);
+    }
+
+    #[test]
+    fn tile_cells_appends_one_tile() {
+        let u = Universe::from_cells([(-1, 0), (0, 0), (63, 1), (64, 0)]);
+        let mut out = vec![(100, 100)];
+        u.tile_cells((0, 0), &mut out);
+        assert_eq!(out, vec![(100, 100), (0, 0), (63, 1)]);
+        u.tile_cells((5, 5), &mut out);
+        assert_eq!(out.len(), 3);
+    }
+
+    #[test]
+    fn bounds_covers_all_tiles() {
+        assert_eq!(Universe::new().bounds(), None);
+        let u = Universe::from_cells([(-65, 3), (130, -7), (0, 200)]);
+        let expected = Rect {
+            x0: -65,
+            y0: -7,
+            x1: 130,
+            y1: 200,
+        };
+        assert_eq!(u.bounds(), Some(expected));
+    }
+
+    #[test]
+    fn emptied_tiles_are_dropped() {
+        // A glider leaves tile after tile behind; only the ones it is on stay.
+        let mut u = Universe::from_cells(glider(0, 0));
+        for _ in 0..1000 {
+            u.step();
+        }
+        assert_eq!(u.cells(), sorted(glider(250, 250)));
+        assert!(u.tiles.len() <= 4);
+        u.remove(&u.cells());
+        assert!(u.tiles.is_empty());
+        assert_eq!(u.bounds(), None);
+    }
+
+    #[test]
+    fn max_projection_skips() {
+        let u = Universe::from_cells([(0, 0), (10, 0)]);
+        assert_eq!(u.max_projection((1, 0), &|_| false), Some(10));
+        assert_eq!(u.max_projection((1, 0), &|c| c == (10, 0)), Some(0));
+        assert_eq!(Universe::new().max_projection((1, 0), &|_| false), None);
+        assert_eq!(u.max_projection((1, 0), &|_| true), None);
+    }
+
+    proptest! {
+        #[test]
+        fn matches_naive(
+            cells in vec((-80i32..80, -80i32..80), 0..400),
+            steps in 1usize..40,
+        ) {
+            assert_matches_naive(&mut Universe::from_cells(cells), steps);
+        }
+
+        #[test]
+        fn max_projection_matches_naive(
+            cells in vec((-200i32..200, -200i32..200), 0..60),
+            u in (-1i32..=1, -1i32..=1),
+            cut in -200i32..200,
+        ) {
+            let skip = |c: Cell| c.0 > cut;
+            let expected = cells
+                .iter()
+                .filter(|&&c| !skip(c))
+                .map(|&(x, y)| x * u.0 + y * u.1)
+                .max();
+            let universe = Universe::from_cells(cells.iter().copied());
+            prop_assert_eq!(universe.max_projection(u, &skip), expected);
+        }
+    }
+}

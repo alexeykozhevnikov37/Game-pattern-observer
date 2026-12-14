@@ -1,0 +1,7 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+# Soup-heavy tests are too slow without optimisation.
+[profile.dev]
+opt-level = 2
