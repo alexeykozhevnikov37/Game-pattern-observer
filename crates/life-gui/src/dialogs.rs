@@ -45,6 +45,11 @@ impl NewSimForm {
         }
     }
 
+    /// Replaces the seed with a fresh random one.
+    pub fn reseed(&mut self) {
+        self.seed = random_seed().to_string();
+    }
+
     /// The soup of the form, or a message that starts with the offending field.
     pub fn parse(&self) -> Result<SoupSpec, String> {
         let template = match self.template_kind {

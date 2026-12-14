@@ -207,7 +207,7 @@ impl App {
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
         self.dialogs(&ctx);
         match command {
-            Some(Command::New) => self.form_open = true,
+            Some(Command::New) => self.open_form(),
             Some(Command::Load) => self.load(),
             Some(Command::Start) => self.start(&ctx),
             Some(Command::Pause) => self.pause(true),
@@ -549,6 +549,15 @@ impl App {
         frame.evicted = evicted_names(&sim.classifier, &catalogue);
         self.hover.clear();
         self.hover_at = None;
+    }
+
+    /// New: the dialog as last filled in, with a fresh seed unless it is
+    /// already open.
+    fn open_form(&mut self) {
+        if !self.form_open {
+            self.form.reseed();
+            self.form_open = true;
+        }
     }
 
     /// OK in the new simulation dialog.
@@ -893,6 +902,32 @@ mod tests {
                 .chunks(4)
                 .all(|p| p == crate::render::WHITE || p == crate::render::BLACK)
         );
+    }
+
+    #[test]
+    fn new_dialog_draws_a_fresh_seed_and_keeps_the_rest() {
+        let (ctx, mut app) = (egui::Context::default(), app());
+        run_frame(&ctx, &mut app);
+        app.form = rect_form("20", "0.4");
+        app.accept_form();
+        let first = app.form.clone();
+        app.open_form();
+        assert!(app.form_open);
+        assert_ne!(app.form.seed, first.seed);
+        let kept = NewSimForm {
+            seed: first.seed.clone(),
+            ..app.form.clone()
+        };
+        assert_eq!(kept, first);
+        // Opening it again while it is open leaves what is typed.
+        app.form.seed = "42".into();
+        app.open_form();
+        assert_eq!(app.form.seed, "42");
+        app.accept_form();
+        let typed = generate(&app.form.parse().unwrap());
+        assert_eq!(app.form.parse().unwrap().seed, 42);
+        assert_eq!(population(&app), typed.len() as u64);
+        assert!(!app.form_open);
     }
 
     #[test]
