@@ -18,12 +18,14 @@ pub enum RleError {
     UnsupportedRule(String),
 }
 
-/// Reads a B3/S23 pattern. The header line is optional; the closing `!` is not,
-/// and anything after it is ignored. Never panics, whatever the input.
+/// Reads a B3/S23 pattern. The header line is optional, except for a pattern
+/// that is just `!`. The closing `!` is required, and anything after it is
+/// ignored. Never panics, whatever the input.
 pub fn parse(text: &str) -> Result<Rle, RleError> {
     let mut comments = Vec::new();
     let mut body = Body::default();
     let mut header_allowed = true;
+    let mut has_header = false;
     for line in text.trim_start_matches('\u{feff}').lines() {
         let line = line.trim_start();
         if line.starts_with('#') {
@@ -35,7 +37,14 @@ pub fn parse(text: &str) -> Result<Rle, RleError> {
         } else if !line.is_empty() {
             if header_allowed && line.starts_with('x') {
                 check_header(line)?;
+                has_header = true;
             } else if body.read(line)? {
+                // Without a header, a leading `!` is more likely another format
+                // (a plaintext `.cells` comment) than an empty pattern. Every
+                // `b`, `o` or `$` moves the position away from (0,0).
+                if !has_header && (body.x, body.y) == (0, 0) {
+                    return Err(syntax("'!' before any cells and no header line"));
+                }
                 let mut cells = body.cells;
                 cells.sort_unstable();
                 return Ok(Rle { cells, comments });
@@ -286,6 +295,8 @@ mod tests {
     fn rejects_garbage() {
         for text in [
             "hello world",
+            "!Name: Glider\n!\n.O.\n..O\nOOO\n",
+            "!",
             "",
             "#C only a comment",
             "bo$2bo$3o",
@@ -302,6 +313,7 @@ mod tests {
     #[test]
     fn accepts_empty_pattern() {
         assert!(cells_of("x = 0, y = 0, rule = B3/S23\n!").is_empty());
+        assert!(cells_of(&write(&[], &[])).is_empty());
     }
 
     #[test]
