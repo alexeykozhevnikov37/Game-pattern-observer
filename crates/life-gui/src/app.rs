@@ -1716,6 +1716,25 @@ mod tests {
     }
 
     #[test]
+    fn the_name_field_leaves_room_for_save() {
+        let (ctx, mut app) = finish(app(), &at(GALAXY, 0, 0));
+        let label = app.frame.as_ref().unwrap().ranked[0].name.clone();
+        click_text(&ctx, &mut app, &label);
+        let texts = all_texts(&ctx, &mut app);
+        let pos = |wanted: &str| {
+            texts
+                .iter()
+                .find(|t| t.0 == wanted)
+                .unwrap_or_else(|| panic!("no {wanted:?} in {texts:?}"))
+                .1
+        };
+        // The window's content is 320 points wide from the "Name" label; the
+        // word "Save" is under 30 points wide.
+        let (name, save) = (pos("Name"), pos("Save"));
+        assert!(save.x + 30.0 <= name.x + 320.0, "{name:?} {save:?}");
+    }
+
+    #[test]
     fn naming_a_listed_pattern_updates_the_window_the_list_and_the_hover() {
         let (_dir, path, app) = saved_app();
         let (ctx, mut app) = finish(app, &at(GALAXY, 0, 0));

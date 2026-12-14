@@ -214,6 +214,10 @@ const PREVIEW: f32 = 240.0;
 /// The largest a cell of the preview is drawn.
 const PREVIEW_CELL: f32 = 24.0;
 
+/// Width of the name field: the pattern window is `PREVIEW + 80` wide and
+/// also holds the "Name" label and the Save button on that row.
+const NAME_FIELD: f32 = PREVIEW - 60.0;
+
 /// Why the pattern window offers no naming.
 pub const NAMING_DISABLED: &str = "Names cannot be saved: the catalogue file could not be read, \
                                    so the built-in catalogue is in use. Repair the file and \
@@ -331,7 +335,10 @@ pub fn pattern(
                 ui.label("Name");
                 let entered = ui
                     .add_enabled_ui(naming_enabled, |ui| {
-                        let field = ui.text_edit_singleline(&mut dialog.name_input);
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut dialog.name_input)
+                                .desired_width(NAME_FIELD),
+                        );
                         field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
                     })
                     .inner;
