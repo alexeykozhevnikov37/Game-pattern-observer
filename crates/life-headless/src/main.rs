@@ -3,28 +3,38 @@
 
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
+use std::mem;
 use std::num::NonZeroUsize;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use clap::{Parser, ValueEnum};
-use life_core::STEP_LIMIT;
 use life_core::catalogue::{Catalogue, CatalogueError, display_name};
 use life_core::fast::run_fast_with_limit;
 use life_core::pattern::{Category, PatternKey, ShapeCache, from_key};
 use life_core::rng::derive_seed;
-use life_core::sim::Outcome;
+use life_core::sim::{Outcome, RunResult};
 use life_core::soup::{SoupKind, SoupSpec, Symmetry, Template, generate, validate};
 use life_core::stats::{StatsFile, write_unsettled};
+use life_core::{Cell, STEP_LIMIT};
 
 /// Exit code for an argument, catalogue or statistics file error.
 const BAD_INPUT: u8 = 2;
 
 /// Most worker threads: many more would fail to start in the middle of a run.
 const MAX_THREADS: usize = 1024;
+
+/// How often the totals so far are merged into the statistics file, so that a
+/// run that is stopped loses only its last soups.
+const CHECKPOINT_EVERY: Duration = Duration::from_secs(60);
+
+/// Runs one soup: [`run_fast_with_limit`], or a stand-in in tests.
+type RunSoup = fn(&[Cell], ShapeCache, u64) -> (RunResult, ShapeCache);
 
 /// Run many soups and collect statistics of the patterns they leave.
 #[derive(Parser)]
@@ -94,10 +104,57 @@ struct Job<'a> {
     soups: u64,
     step_limit: u64,
     out: &'a Path,
+    /// Least time between two hand-overs of a worker's counts, and between
+    /// two saves of the statistics file.
+    checkpoint_every: Duration,
+    run: RunSoup,
     /// The index of the next soup to run.
     next: AtomicU64,
     /// Set if an unsettled soup could not be saved.
     save_failed: AtomicBool,
+    /// Set if a soup panicked; it is not counted.
+    soup_failed: AtomicBool,
+}
+
+/// The counts of this run that are not in the statistics file yet.
+struct Unsaved<'a> {
+    /// `None` if no statistics are kept.
+    out: Option<&'a Path>,
+    totals: StatsFile,
+}
+
+impl<'a> Unsaved<'a> {
+    fn new(out: Option<&'a Path>, kind: &SoupKind) -> Self {
+        Unsaved {
+            out,
+            totals: StatsFile::new(kind),
+        }
+    }
+
+    fn add(&mut self, counts: &StatsFile) {
+        self.totals.merge(counts);
+    }
+
+    /// Merges the unsaved counts into the statistics file. If that fails they
+    /// are kept for the next checkpoint or the end of the run.
+    fn checkpoint(&mut self) {
+        let Some(out) = self.out else { return };
+        if self.totals == StatsFile::new(&self.totals.soup) {
+            return;
+        }
+        match merge_into_file(out, &self.totals) {
+            Ok(()) => self.totals = StatsFile::new(&self.totals.soup),
+            Err(why) => eprintln!("warning: {why}\nthe counts are kept for the next attempt"),
+        }
+    }
+
+    /// Saves what is left, as [`save_totals`] does.
+    fn finish(self) -> Result<(), String> {
+        match self.out {
+            Some(out) => save_totals(out, &self.totals),
+            None => Ok(()),
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -125,6 +182,7 @@ fn run(args: &Args) -> Result<ExitCode, String> {
     // A limit set for a test would not belong in the statistics.
     let keep_stats = args.step_limit_for_test.is_none();
     let stats_path = keep_stats.then(|| StatsFile::path(out, &kind));
+    let stats_out = keep_stats.then_some(out);
     if keep_stats {
         // Only to refuse a bad file now rather than after the run.
         load_stats(out, &kind)?;
@@ -158,28 +216,30 @@ fn run(args: &Args) -> Result<ExitCode, String> {
         soups: args.soups,
         step_limit: args.step_limit_for_test.unwrap_or(STEP_LIMIT),
         out,
+        checkpoint_every: CHECKPOINT_EVERY,
+        run: run_fast_with_limit,
         next: AtomicU64::new(0),
         save_failed: AtomicBool::new(false),
+        soup_failed: AtomicBool::new(false),
     };
     let threads = args
         .threads
         .or_else(|| thread::available_parallelism().ok())
         .map_or(1, NonZeroUsize::get);
-    let totals = run_soups(&job, threads);
+    let mut unsaved = Unsaved::new(stats_out, &job.kind);
+    let totals = run_soups(&job, threads, &mut unsaved);
 
     // Saved before printing.
-    let saved = if keep_stats {
-        save_totals(out, &totals)
-    } else {
-        Ok(())
-    };
+    let saved = unsaved.finish();
     print_summary(job.base_seed, &totals, &catalogue);
     saved?;
-    Ok(if job.save_failed.into_inner() {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    })
+    Ok(
+        if job.save_failed.into_inner() || job.soup_failed.into_inner() {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        },
+    )
 }
 
 /// The kind of soup asked for: exactly the parameters its template uses.
@@ -262,17 +322,22 @@ fn check_writable(out: &Path, stats: Option<&Path>) -> Result<(), String> {
 /// case another run has saved since the start. If that fails, the totals go to
 /// a file of their own, named in the error.
 fn save_totals(out: &Path, totals: &StatsFile) -> Result<(), String> {
-    let kind = &totals.soup;
-    let saved = load_stats(out, kind).and_then(|mut file| {
-        file.merge(totals);
-        file.save(out).map_err(|e| stats_error(out, kind, e))
-    });
-    saved.map_err(|why| match totals.save_unsaved(out) {
+    merge_into_file(out, totals).map_err(|why| match totals.save_unsaved(out) {
         Ok(path) => format!(
-            "{why}\nthe totals of this run alone are in {}",
+            "{why}\nthe totals of this run not saved there are in {}",
             path.display()
         ),
         Err(e) => format!("{why}\nthe totals of this run could not be written either: {e}"),
+    })
+}
+
+/// Adds `totals` to the statistics file as it is now; a file that cannot be
+/// merged into is left as it is.
+fn merge_into_file(out: &Path, totals: &StatsFile) -> Result<(), String> {
+    let kind = &totals.soup;
+    load_stats(out, kind).and_then(|mut file| {
+        file.merge(totals);
+        file.save(out).map_err(|e| stats_error(out, kind, e))
     })
 }
 
@@ -282,36 +347,65 @@ fn random_seed() -> u64 {
     RandomState::new().hash_one(SystemTime::now())
 }
 
-/// Runs every soup of the job and returns the sum over the workers.
-fn run_soups(job: &Job, threads: usize) -> StatsFile {
+/// Runs every soup of the job and returns the sum over the workers. The
+/// workers hand over their counts now and then; they go to `unsaved`, which is
+/// saved at most once per `checkpoint_every`.
+fn run_soups(job: &Job, threads: usize, unsaved: &mut Unsaved) -> StatsFile {
     // No more threads than soups.
     let threads = threads.min(usize::try_from(job.soups).unwrap_or(usize::MAX));
     thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(|| work(job))).collect();
+        let (sender, receiver) = mpsc::channel();
+        for _ in 0..threads {
+            let sender = sender.clone();
+            scope.spawn(move || work(job, &sender));
+        }
+        drop(sender);
         let mut totals = StatsFile::new(&job.kind);
-        for worker in workers {
-            totals.merge(&worker.join().expect("a worker thread panicked"));
+        let mut saved_at = Instant::now();
+        // Ends when every worker has finished.
+        for counts in receiver {
+            totals.merge(&counts);
+            unsaved.add(&counts);
+            if saved_at.elapsed() >= job.checkpoint_every {
+                unsaved.checkpoint();
+                saved_at = Instant::now();
+            }
         }
         totals
     })
 }
 
-/// One worker thread: runs soups until none are left.
-fn work(job: &Job) -> StatsFile {
+/// One worker thread: runs soups until none are left, handing over its counts
+/// at most once per `checkpoint_every` and at the end.
+fn work(job: &Job, hand_over: &Sender<StatsFile>) {
     let mut stats = StatsFile::new(&job.kind);
     // Verdicts depend only on the shape, so the cache serves every soup.
     let mut cache = ShapeCache::default();
+    let mut handed_at = Instant::now();
     loop {
         let index = job.next.fetch_add(1, Ordering::Relaxed);
         if index >= job.soups {
-            return stats;
+            break;
         }
         let spec = SoupSpec {
             kind: job.kind.clone(),
             seed: derive_seed(job.base_seed, index),
         };
-        let cells = generate(&spec);
-        let (result, back) = run_fast_with_limit(&cells, cache, job.step_limit);
+        let taken = mem::take(&mut cache);
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            let cells = generate(&spec);
+            let (result, back) = (job.run)(&cells, taken, job.step_limit);
+            (cells, result, back)
+        }));
+        let Ok((cells, result, back)) = ran else {
+            // The cache went with the panic; the default one is empty.
+            eprintln!(
+                "error: soup with seed {:#018x} failed and is not counted",
+                spec.seed
+            );
+            job.soup_failed.store(true, Ordering::Relaxed);
+            continue;
+        };
         cache = back;
         stats.add(&result);
         if result.outcome == Outcome::StepLimit
@@ -323,7 +417,14 @@ fn work(job: &Job) -> StatsFile {
             );
             job.save_failed.store(true, Ordering::Relaxed);
         }
+        if handed_at.elapsed() >= job.checkpoint_every {
+            let counts = mem::replace(&mut stats, StatsFile::new(&job.kind));
+            // The receiver lives until every worker has finished.
+            let _ = hand_over.send(counts);
+            handed_at = Instant::now();
+        }
     }
+    let _ = hand_over.send(stats);
 }
 
 /// Prints the counts of this run and its patterns, most frequent first.
@@ -420,6 +521,108 @@ mod tests {
         fs::create_dir(temporary).expect("created");
         let error = save_totals(dir.path(), &stats_of(7)).expect_err("not saved");
         assert_eq!(load_stats(dir.path(), &kind()), Ok(stats_of(2)));
+        assert_kept(dir.path(), &error);
+    }
+
+    fn job(out: &Path, soups: u64, run: RunSoup) -> Job<'_> {
+        Job {
+            kind: kind(),
+            base_seed: 7,
+            soups,
+            step_limit: STEP_LIMIT,
+            out,
+            checkpoint_every: Duration::ZERO,
+            run,
+            next: AtomicU64::new(0),
+            save_failed: AtomicBool::new(false),
+            soup_failed: AtomicBool::new(false),
+        }
+    }
+
+    /// Runs `job` on `threads` workers and saves what is left at the end.
+    fn run_and_finish(job: &Job, threads: usize) -> StatsFile {
+        let mut unsaved = Unsaved::new(Some(job.out), &job.kind);
+        let totals = run_soups(job, threads, &mut unsaved);
+        unsaved.finish().expect("saved");
+        totals
+    }
+
+    #[test]
+    fn checkpoints_save_while_the_run_goes_on() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let job = job(dir.path(), 30, run_fast_with_limit);
+        let mut unsaved = Unsaved::new(Some(dir.path()), &kind());
+        let totals = run_soups(&job, 3, &mut unsaved);
+        assert_eq!(totals.soups_run, 30);
+        // With no time between checkpoints, every hand-over is already saved.
+        assert_eq!(load_stats(dir.path(), &kind()), Ok(totals.clone()));
+        unsaved.finish().expect("saved");
+        assert_eq!(load_stats(dir.path(), &kind()), Ok(totals));
+    }
+
+    #[test]
+    fn totals_do_not_depend_on_threads_or_checkpoints() {
+        let once = tempfile::tempdir().expect("a temporary directory");
+        let often = tempfile::tempdir().expect("a temporary directory");
+        let mut saved_once = job(once.path(), 40, run_fast_with_limit);
+        saved_once.checkpoint_every = Duration::MAX;
+        let one_thread = run_and_finish(&saved_once, 1);
+        let four_threads = run_and_finish(&job(often.path(), 40, run_fast_with_limit), 4);
+        assert_eq!(one_thread, four_threads);
+        assert_eq!(load_stats(once.path(), &kind()), Ok(one_thread));
+        assert_eq!(load_stats(often.path(), &kind()), Ok(four_threads));
+    }
+
+    #[test]
+    fn a_panicking_soup_loses_only_itself() {
+        fn panics_on_third_call(
+            cells: &[Cell],
+            cache: ShapeCache,
+            limit: u64,
+        ) -> (RunResult, ShapeCache) {
+            static CALLS: AtomicU64 = AtomicU64::new(0);
+            if CALLS.fetch_add(1, Ordering::Relaxed) == 2 {
+                panic!("a soup that fails on purpose");
+            }
+            run_fast_with_limit(cells, cache, limit)
+        }
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let job = job(dir.path(), 10, panics_on_third_call);
+        let totals = run_and_finish(&job, 2);
+        assert_eq!(totals.soups_run, 9);
+        assert!(job.soup_failed.load(Ordering::Relaxed));
+        assert_eq!(load_stats(dir.path(), &kind()), Ok(totals));
+    }
+
+    #[test]
+    fn refused_checkpoint_is_kept_for_the_next_one() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = StatsFile::path(dir.path(), &kind());
+        fs::write(&path, "{").expect("written");
+        let mut unsaved = Unsaved::new(Some(dir.path()), &kind());
+        unsaved.add(&stats_of(3));
+        unsaved.checkpoint();
+        assert_eq!(fs::read_to_string(&path).expect("read"), "{");
+        unsaved.add(&stats_of(4));
+        stats_of(2).save(dir.path()).expect("repaired");
+        unsaved.checkpoint();
+        assert_eq!(load_stats(dir.path(), &kind()), Ok(stats_of(9)));
+        unsaved.finish().expect("saved");
+        assert_eq!(load_stats(dir.path(), &kind()), Ok(stats_of(9)));
+    }
+
+    #[test]
+    fn side_file_holds_only_what_no_checkpoint_saved() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let mut unsaved = Unsaved::new(Some(dir.path()), &kind());
+        unsaved.add(&stats_of(2));
+        unsaved.checkpoint();
+        let path = StatsFile::path(dir.path(), &kind());
+        fs::write(&path, "{").expect("written");
+        unsaved.add(&stats_of(7));
+        unsaved.checkpoint();
+        let error = unsaved.finish().expect_err("refused");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "{");
         assert_kept(dir.path(), &error);
     }
 
