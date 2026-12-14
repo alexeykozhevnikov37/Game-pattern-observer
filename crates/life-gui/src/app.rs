@@ -131,6 +131,9 @@ pub struct App {
     pattern_dialog: Option<PatternDialog>,
     /// ... or the patterns under a click, one of which is to be chosen.
     chooser: Option<Vec<Arc<Periodic>>>,
+    /// The press now held began while a popup (the Speed list) was open: it
+    /// only closes the popup, and neither draws nor picks.
+    press_ignored: bool,
 }
 
 impl App {
@@ -183,6 +186,7 @@ impl App {
             error,
             pattern_dialog: None,
             chooser: None,
+            press_ignored: false,
         }
     }
 
@@ -194,6 +198,10 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
         }
         self.poll_worker();
+        // Looked at before the toolbar, which closes the popup on this press.
+        if ctx.input(|i| i.pointer.any_pressed()) && egui::Popup::is_any_open(&ctx) {
+            self.press_ignored = true;
+        }
         let command = egui::Panel::top("toolbar")
             .show(ui, |ui| self.toolbar(ui))
             .inner;
@@ -213,6 +221,9 @@ impl App {
             Some(Command::Pause) => self.pause(true),
             Some(Command::Resume) => self.pause(false),
             None => {}
+        }
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.press_ignored = false;
         }
     }
 
@@ -323,8 +334,13 @@ impl App {
 
         self.size = out.size;
         self.cursor = out.cursor_cell;
-        self.edit(ui.ctx(), out.press);
-        if let Some(cell) = out.click {
+        let (press, click) = if self.press_ignored {
+            (None, None)
+        } else {
+            (out.press, out.click)
+        };
+        self.edit(ui.ctx(), press);
+        if let Some(cell) = click {
             self.pick_at(cell);
         }
         let size_px = (out.size.0 as f32, out.size.1 as f32);
@@ -1378,6 +1394,18 @@ mod tests {
         drag(&ctx, &mut app, Primary, FROM, beside_panel(200.0, 1.0));
         let bounds = universe(&app).bounds().expect("drawn");
         assert_eq!(bounds.y0, top.1);
+    }
+
+    #[test]
+    fn a_click_that_closes_the_speed_list_draws_nothing() {
+        let (ctx, mut app) = editing(&[]);
+        click_text(&ctx, &mut app, "30/s");
+        assert!(egui::Popup::is_any_open(&ctx), "the list did not open");
+        click(&ctx, &mut app, FROM);
+        assert!(!egui::Popup::is_any_open(&ctx), "the list did not close");
+        assert_eq!(population(&app), 0);
+        click(&ctx, &mut app, FROM);
+        assert_eq!(population(&app), 1);
     }
 
     #[test]
