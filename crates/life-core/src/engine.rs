@@ -192,6 +192,18 @@ impl Universe {
         }
     }
 
+    /// Tiles holding live cells that overlap `r`, in no particular order.
+    pub fn tiles_in(&self, r: Rect) -> impl Iterator<Item = TileCoord> + '_ {
+        let columns = (r.x0 >> 6)..=(r.x1 >> 6);
+        let rows = (r.y0 >> 6)..=(r.y1 >> 6);
+        // Goes through the live tiles rather than the rectangle, which can be
+        // far bigger than the pattern when zoomed out.
+        self.tiles
+            .keys()
+            .copied()
+            .filter(move |(x, y)| columns.contains(x) && rows.contains(y))
+    }
+
     /// Max of x*u.0 + y*u.1 over live cells for which skip(cell) is false.
     pub fn max_projection(&self, u: (i32, i32), skip: &dyn Fn(Cell) -> bool) -> Option<i32> {
         // The best any cell of a tile could reach: its most favourable corner.
@@ -462,6 +474,20 @@ mod tests {
         assert_eq!(out, vec![(100, 100), (0, 0), (63, 1)]);
         u.tile_cells((5, 5), &mut out);
         assert_eq!(out.len(), 3);
+    }
+
+    #[test]
+    fn tiles_in_lists_overlapping_tiles() {
+        let u = Universe::from_cells([(-1, 0), (0, 0), (64, 0), (0, 64), (640, 640)]);
+        let tiles = |x0, y0, x1, y1| {
+            let mut t: Vec<TileCoord> = u.tiles_in(Rect { x0, y0, x1, y1 }).collect();
+            t.sort_unstable();
+            t
+        };
+        assert_eq!(tiles(-1, 0, 0, 0), [(-1, 0), (0, 0)]);
+        assert_eq!(tiles(63, 63, 64, 64), [(0, 0), (0, 1), (1, 0)]);
+        assert_eq!(tiles(200, 200, 300, 300), []);
+        assert_eq!(tiles(i32::MIN, i32::MIN, i32::MAX, i32::MAX).len(), 5);
     }
 
     #[test]
