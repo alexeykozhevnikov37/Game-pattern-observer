@@ -158,6 +158,20 @@ mod tests {
     }
 
     #[test]
+    fn glider_settles_without_eviction() {
+        let mut sim = Simulation::new(&at(GLIDER, 0, 0), ShapeCache::default(), u32::MAX);
+        let outcome = loop {
+            if let Some(o) = sim.step() {
+                break o;
+            }
+        };
+        assert_eq!(outcome, Outcome::Settled);
+        // Confirmed after one period, and safe alone.
+        assert_eq!(sim.universe.generation(), 4);
+        assert!(sim.classifier.evicted().is_empty());
+    }
+
+    #[test]
     fn no_stop_before_collision() {
         let mut cells = at(BLOCK, 0, 0);
         cells.extend(at(GLIDER, -30, -30));

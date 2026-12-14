@@ -1,13 +1,14 @@
 //! Solo test of a shape and the identity of the pattern it turns out to be.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
+use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
+use crate::engine::next_row;
 use crate::rle::{self, RleError};
 use crate::shape::{bbox, normalize, orientations, translate};
-use crate::{Cell, PERIOD_LIMIT, Rect, Universe};
+use crate::{Cell, PERIOD_LIMIT, Rect};
 
 /// What kind of object a set of cells is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -128,27 +129,38 @@ pub enum Verdict {
 /// Runs the shape alone for up to `PERIOD_LIMIT` ticks. It is periodic if in
 /// that time it returns to its starting shape, moved or not.
 pub fn solo(normalized: &[Cell]) -> Verdict {
-    let mut universe = Universe::from_cells(normalized.iter().copied());
-    let start = universe.cells();
+    let mut start = normalized.to_vec();
+    start.sort_unstable();
+    start.dedup();
     let Some(&first) = start.first() else {
         return Verdict::Other;
     };
-    let mut phases = vec![start.clone()];
+    let mut grid = SoloGrid::new(&start);
     for period in 1..=PERIOD_LIMIT {
-        universe.step();
-        let cells = universe.cells();
-        let Some(&(x, y)) = cells.first() else {
+        if !grid.step() {
             break;
-        };
+        }
+        // Only a phase with the starting population can be the start again.
+        if grid.population() != start.len() {
+            continue;
+        }
+        let cells = grid.cells();
         // Moving every cell alike keeps their order, so the first cells give
         // the only possible displacement.
+        let (x, y) = cells[0];
         let (dx, dy) = (x - first.0, y - first.1);
-        let returned = cells.len() == start.len()
-            && start
-                .iter()
-                .zip(&cells)
-                .all(|(&(sx, sy), &c)| (sx + dx, sy + dy) == c);
+        let returned = start
+            .iter()
+            .zip(&cells)
+            .all(|(&(sx, sy), &c)| (sx + dx, sy + dy) == c);
         if returned {
+            // Run it again, keeping the phases this time.
+            let mut replay = SoloGrid::new(&start);
+            let mut phases = vec![start.clone()];
+            for _ in 1..period {
+                replay.step();
+                phases.push(replay.cells());
+            }
             let key = PatternKey::of_phases(&phases);
             let union_box = bbox(&phases.concat()).expect("a periodic pattern has live cells");
             return Verdict::Periodic(Arc::new(Periodic {
@@ -160,9 +172,127 @@ pub fn solo(normalized: &[Cell]) -> Verdict {
                 union_box,
             }));
         }
-        phases.push(cells);
     }
     Verdict::Other
+}
+
+/// A shape on a fixed grid of bit rows wide enough for every step of a solo
+/// run: a pattern grows by at most one cell per tick on each side. Bit `i` of
+/// word `k` of a row is column `64k + i`, as in the engine's tiles.
+struct SoloGrid {
+    /// The plane position of column 0, row 0.
+    origin: Cell,
+    words: usize,
+    height: usize,
+    rows: Vec<u64>,
+    /// The rows of `rows` that may hold live cells, inclusive.
+    live: (usize, usize),
+    /// The buffer for the next generation, and its rows that may be set.
+    spare: Vec<u64>,
+    spare_live: Option<(usize, usize)>,
+}
+
+impl SoloGrid {
+    fn new(cells: &[Cell]) -> Self {
+        let b = bbox(cells).expect("a non-empty shape");
+        let margin = PERIOD_LIMIT as i32 + 1;
+        let origin = (b.x0 - margin, b.y0 - margin);
+        let words = ((b.width() + 2 * margin) as usize).div_ceil(64);
+        let height = (b.height() + 2 * margin) as usize;
+        let mut rows = vec![0u64; words * height];
+        for &(x, y) in cells {
+            let (cx, cy) = ((x - origin.0) as usize, (y - origin.1) as usize);
+            rows[cy * words + cx / 64] |= 1 << (cx % 64);
+        }
+        let live = ((b.y0 - origin.1) as usize, (b.y1 - origin.1) as usize);
+        SoloGrid {
+            origin,
+            words,
+            height,
+            spare: vec![0u64; rows.len()],
+            rows,
+            live,
+            spare_live: None,
+        }
+    }
+
+    /// One B3/S23 step. False if nothing is left alive.
+    fn step(&mut self) -> bool {
+        if let Some((a, b)) = self.spare_live.take() {
+            self.spare[a * self.words..(b + 1) * self.words].fill(0);
+        }
+        let (lo, hi) = (
+            self.live.0.saturating_sub(1),
+            (self.live.1 + 1).min(self.height - 1),
+        );
+        let words = self.words;
+        let empty = vec![0u64; words];
+        let (rows, spare) = (&self.rows, &mut self.spare);
+        let row = |r: usize| &rows[r * words..][..words];
+        let mut live: Option<(usize, usize)> = None;
+        for r in lo..=hi {
+            let above = if r > 0 { row(r - 1) } else { &empty };
+            let mid = row(r);
+            let below = if r + 1 < self.height {
+                row(r + 1)
+            } else {
+                &empty
+            };
+            let triple = |row: &[u64], k: usize| {
+                let west = if k > 0 { row[k - 1] } else { 0 };
+                (west, row[k], row.get(k + 1).copied().unwrap_or(0))
+            };
+            let mut any = 0;
+            for k in 0..words {
+                let word = next_row(triple(above, k), triple(mid, k), triple(below, k));
+                spare[r * words + k] = word;
+                any |= word;
+            }
+            if any != 0 {
+                live = Some(live.map_or((r, r), |(a, _)| (a, r)));
+            }
+        }
+        std::mem::swap(&mut self.rows, &mut self.spare);
+        // The old generation is now the spare; it may be set in its live rows.
+        self.spare_live = Some(self.live);
+        match live {
+            Some(l) => {
+                self.live = l;
+                true
+            }
+            None => {
+                self.live = (lo, hi);
+                false
+            }
+        }
+    }
+
+    fn live_words(&self) -> &[u64] {
+        &self.rows[self.live.0 * self.words..(self.live.1 + 1) * self.words]
+    }
+
+    fn population(&self) -> usize {
+        self.live_words()
+            .iter()
+            .map(|w| w.count_ones() as usize)
+            .sum()
+    }
+
+    /// The live cells, sorted.
+    fn cells(&self) -> Vec<Cell> {
+        let mut out = Vec::new();
+        for (i, &word) in self.live_words().iter().enumerate() {
+            let (r, k) = (self.live.0 + i / self.words, i % self.words);
+            let mut bits = word;
+            while bits != 0 {
+                let x = (k * 64) as i32 + bits.trailing_zeros() as i32;
+                out.push((self.origin.0 + x, self.origin.1 + r as i32));
+                bits &= bits - 1;
+            }
+        }
+        out.sort_unstable();
+        out
+    }
 }
 
 /// The pattern of a key, tested in the key's own coordinates.
@@ -176,7 +306,7 @@ pub fn from_key(key: &PatternKey) -> Arc<Periodic> {
 /// Remembers the verdict of every normalised shape tested.
 #[derive(Default)]
 pub struct ShapeCache {
-    verdicts: HashMap<Vec<Cell>, Verdict>,
+    verdicts: FxHashMap<Vec<Cell>, Verdict>,
 }
 
 impl ShapeCache {
@@ -326,7 +456,7 @@ mod tests {
     fn cells_at_matches_engine() {
         for body in [GLIDER, LWSS] {
             let p = periodic(body);
-            let mut u = Universe::from_cells(shape(body));
+            let mut u = crate::Universe::from_cells(shape(body));
             for age in 0..12 {
                 assert_eq!(p.cells_at(age), u.cells(), "{body} at {age}");
                 u.step();
@@ -379,5 +509,27 @@ mod tests {
         // Reference values computed outside this crate.
         assert_eq!(periodic(BLOCK).fingerprint(), "fa534f");
         assert_eq!(periodic(BLINKER).fingerprint(), "cc8414");
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn solo_grid_steps_like_the_engine(
+            cells in proptest::collection::vec((-70i32..70, -70i32..70), 1..60)
+        ) {
+            let mut start = cells.clone();
+            start.sort_unstable();
+            start.dedup();
+            let mut grid = SoloGrid::new(&start);
+            let mut u = crate::Universe::from_cells(start.iter().copied());
+            for _ in 0..PERIOD_LIMIT {
+                let alive = grid.step();
+                u.step();
+                proptest::prop_assert_eq!(alive, u.population() > 0);
+                if !alive {
+                    break;
+                }
+                proptest::prop_assert_eq!(grid.cells(), u.cells());
+            }
+        }
     }
 }

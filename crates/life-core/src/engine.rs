@@ -4,7 +4,7 @@
 //! live cells are kept, and a step recomputes only the tiles that changed (or
 //! were edited) together with their eight neighbours.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{Cell, Rect};
 
@@ -21,11 +21,11 @@ const EMPTY: Tile = [0; SIZE];
 #[derive(Clone, Default)]
 pub struct Universe {
     /// Never holds an empty tile.
-    tiles: HashMap<TileCoord, Tile>,
+    tiles: FxHashMap<TileCoord, Tile>,
     /// Tiles whose content the last step changed, sorted.
     changed: Vec<TileCoord>,
     /// Tiles edited since the last step.
-    edited: HashSet<TileCoord>,
+    edited: FxHashSet<TileCoord>,
     generation: u64,
     population: u64,
 }
@@ -46,6 +46,48 @@ impl Universe {
     pub fn get(&self, c: Cell) -> bool {
         let (t, row, bit) = locate(c);
         self.tiles.get(&t).is_some_and(|tile| tile[row] & bit != 0)
+    }
+
+    /// The same as [`get`](Self::get), but remembers the last tile looked up,
+    /// which makes runs of lookups close together cheaper.
+    pub fn getter(&self) -> impl Fn(Cell) -> bool + '_ {
+        let last: std::cell::Cell<Option<(TileCoord, Option<&Tile>)>> = std::cell::Cell::new(None);
+        move |c| {
+            let (t, row, bit) = locate(c);
+            let tile = match last.get() {
+                Some((lt, tile)) if lt == t => tile,
+                _ => {
+                    let tile = self.tiles.get(&t);
+                    last.set(Some((t, tile)));
+                    tile
+                }
+            };
+            tile.is_some_and(|tile| tile[row] & bit != 0)
+        }
+    }
+
+    /// Number of live cells in `r`.
+    pub fn count_in(&self, r: Rect) -> u64 {
+        let mut n = 0;
+        for ty in (r.y0 >> 6)..=(r.y1 >> 6) {
+            for tx in (r.x0 >> 6)..=(r.x1 >> 6) {
+                let Some(tile) = self.tiles.get(&(tx, ty)) else {
+                    continue;
+                };
+                let (ox, oy) = origin((tx, ty));
+                let (xa, xb) = (r.x0.max(ox) - ox, r.x1.min(ox + 63) - ox);
+                let mask = (u64::MAX >> (63 - xb)) & (u64::MAX << xa);
+                let (ya, yb) = (
+                    (r.y0.max(oy) - oy) as usize,
+                    (r.y1.min(oy + 63) - oy) as usize,
+                );
+                n += tile[ya..=yb]
+                    .iter()
+                    .map(|row| u64::from((row & mask).count_ones()))
+                    .sum::<u64>();
+            }
+        }
+        n
     }
 
     pub fn set(&mut self, c: Cell, alive: bool) {
@@ -211,7 +253,11 @@ impl Universe {
 
 /// Applies B3/S23 to the 64 cells of the middle row at once. Each argument is a
 /// row as its (west, centre, east) words.
-fn next_row(above: (u64, u64, u64), mid: (u64, u64, u64), below: (u64, u64, u64)) -> u64 {
+pub(crate) fn next_row(
+    above: (u64, u64, u64),
+    mid: (u64, u64, u64),
+    below: (u64, u64, u64),
+) -> u64 {
     // Bit i of `west` is the cell left of column i, of `east` the one right.
     let west = |(w, c, _): (u64, u64, u64)| (c << 1) | (w >> 63);
     let east = |(_, c, e): (u64, u64, u64)| (c >> 1) | (e << 63);
@@ -452,6 +498,61 @@ mod tests {
         assert_eq!(u.max_projection((1, 0), &|c| c == (10, 0)), Some(0));
         assert_eq!(Universe::new().max_projection((1, 0), &|_| false), None);
         assert_eq!(u.max_projection((1, 0), &|_| true), None);
+    }
+
+    #[test]
+    fn count_in_matches_naive_count() {
+        let cells: Vec<Cell> = (0..400)
+            .map(|i: i32| ((i * 37) % 150 - 75, (i * 91) % 140 - 70))
+            .collect();
+        let u = Universe::from_cells(cells.iter().copied());
+        let live = u.cells();
+        for r in [
+            Rect {
+                x0: -75,
+                y0: -70,
+                x1: 75,
+                y1: 70,
+            },
+            Rect {
+                x0: -1,
+                y0: -1,
+                x1: 0,
+                y1: 0,
+            },
+            Rect {
+                x0: -65,
+                y0: 3,
+                x1: 64,
+                y1: 63,
+            },
+            Rect {
+                x0: 63,
+                y0: -64,
+                x1: 64,
+                y1: 127,
+            },
+            Rect {
+                x0: 10,
+                y0: 10,
+                x1: 10,
+                y1: 10,
+            },
+        ] {
+            let naive = live.iter().filter(|&&c| r.contains(c)).count() as u64;
+            assert_eq!(u.count_in(r), naive, "{r:?}");
+        }
+    }
+
+    #[test]
+    fn getter_matches_get() {
+        let u = Universe::from_cells(glider(62, -2).into_iter().chain(block(-1, 63)));
+        let get = u.getter();
+        for x in -5..70 {
+            for y in -5..70 {
+                assert_eq!(get((x, y)), u.get((x, y)), "{x} {y}");
+            }
+        }
     }
 
     proptest! {

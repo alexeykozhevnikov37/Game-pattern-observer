@@ -24,13 +24,15 @@
 //! so the result does not depend on hash order.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+use rustc_hash::FxHashMap;
 
 use crate::grouping::links;
 use crate::pattern::{Category, PatternKey, Periodic, ShapeCache, Verdict};
 use crate::safety::{DIRECTIONS, is_safe, project};
-use crate::shape::{normalize, translate};
+use crate::shape::{bbox, normalize, translate};
 use crate::{Cell, PERIOD_LIMIT, Rect, TileCoord, Universe};
 
 /// Loose cells are regrouped every tick while there are at most this many.
@@ -152,14 +154,14 @@ pub struct Classifier {
     /// Tracked objects by id; ids grow in creation order.
     objects: BTreeMap<u64, Object>,
     /// Cell → id of the object owning it. Only looked up, never iterated.
-    owner: HashMap<Cell, u64>,
+    owner: FxHashMap<Cell, u64>,
     /// Tile → still lifes with a cell within one cell of it. Only looked up.
-    still_near: HashMap<TileCoord, Vec<u64>>,
+    still_near: FxHashMap<TileCoord, Vec<u64>>,
     /// Tiles that may hold loose cells.
     dirty: BTreeSet<TileCoord>,
     cache: ShapeCache,
     /// Every pattern tracked in this run. Only looked up.
-    patterns: HashMap<PatternKey, Arc<Periodic>>,
+    patterns: FxHashMap<PatternKey, Arc<Periodic>>,
     counts: Counts,
     loose: u64,
     next_id: u64,
@@ -181,11 +183,11 @@ impl Classifier {
     pub fn new(cache: ShapeCache, evict_delay: u32) -> Self {
         Classifier {
             objects: BTreeMap::new(),
-            owner: HashMap::new(),
-            still_near: HashMap::new(),
+            owner: FxHashMap::default(),
+            still_near: FxHashMap::default(),
             dirty: BTreeSet::new(),
             cache,
-            patterns: HashMap::new(),
+            patterns: FxHashMap::default(),
             counts: Counts::default(),
             loose: 0,
             next_id: 0,
@@ -329,6 +331,7 @@ impl Classifier {
     /// Steps 1 and 2: ages every object, checks it against its prediction and
     /// the independence rule, and dissolves the ones that fail.
     fn verify(&mut self, u: &Universe) {
+        let get = u.getter();
         let mut woken = BTreeSet::new();
         for t in u.changed_tiles() {
             if let Some(ids) = self.still_near.get(t) {
@@ -351,7 +354,7 @@ impl Classifier {
                 continue;
             }
             let predicted = o.cells();
-            if holds(u, &predicted) {
+            if holds(&get, &predicted) {
                 held.push((o.id, predicted));
             } else {
                 failed.push((o.id, predicted));
@@ -380,7 +383,14 @@ impl Classifier {
         // object is not independent of what it touches.
         let mut merged = BTreeSet::new();
         for (_, cells) in &held {
-            links(cells, &|c| u.get(c), &mut |a, b| {
+            // Every cell next to the object is dead (it held), so only a live
+            // cell two cells away can be linked to it; none in its box grown
+            // by two means none at all.
+            let near = bbox(cells).expect("an object has cells").expand(2);
+            if u.count_in(near) == cells.len() as u64 {
+                continue;
+            }
+            links(cells, &get, &mut |a, b| {
                 let (oa, ob) = (self.owner.get(&a), self.owner.get(&b));
                 if oa != ob {
                     merged.extend(oa.copied());
@@ -410,7 +420,7 @@ impl Classifier {
                 sets.add(c);
             }
             let mut reached = BTreeSet::new();
-            links(&seeds, &|c| u.get(c), &mut |a, b| {
+            links(&seeds, &u.getter(), &mut |a, b| {
                 reached.extend(self.owner.get(&a).copied());
                 reached.extend(self.owner.get(&b).copied());
                 sets.union(a, b);
@@ -663,12 +673,12 @@ impl<'a> Frontier<'a> {
 
 /// True if `cells` (sorted) are all alive and every other cell next to them
 /// is dead.
-fn holds(u: &Universe, cells: &[Cell]) -> bool {
-    cells.iter().all(|&c| u.get(c))
+fn holds(get: &dyn Fn(Cell) -> bool, cells: &[Cell]) -> bool {
+    cells.iter().all(|&c| get(c))
         && cells.iter().all(|&(x, y)| {
             NEIGHBOURS.iter().all(|&(dx, dy)| {
                 let n = (x + dx, y + dy);
-                cells.binary_search(&n).is_ok() || !u.get(n)
+                cells.binary_search(&n).is_ok() || !get(n)
             })
         })
 }
@@ -690,7 +700,7 @@ fn tile_of((x, y): Cell) -> TileCoord {
 #[derive(Default)]
 struct UnionFind {
     /// Only looked up, never iterated.
-    index: HashMap<Cell, usize>,
+    index: FxHashMap<Cell, usize>,
     cells: Vec<Cell>,
     parent: Vec<usize>,
 }
