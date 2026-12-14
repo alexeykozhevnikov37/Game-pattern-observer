@@ -3,6 +3,7 @@
 pub mod catalogue;
 pub mod classifier;
 pub mod engine;
+pub mod fast;
 pub mod grouping;
 pub mod pattern;
 pub mod rle;

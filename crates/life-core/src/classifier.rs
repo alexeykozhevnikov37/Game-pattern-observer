@@ -181,6 +181,18 @@ impl Classifier {
     /// `evict_delay` is the wait before a safe ship is evicted; `u32::MAX`
     /// disables eviction.
     pub fn new(cache: ShapeCache, evict_delay: u32) -> Self {
+        Self::with_evicted(cache, evict_delay, BTreeMap::new(), 0)
+    }
+
+    /// Like [`Classifier::new`], for a run whose earlier classifiers already
+    /// evicted ships: `evicted` and `evicted_cells` (their frozen cell count)
+    /// count from the start, as [`Classifier::into_parts`] returned them.
+    pub fn with_evicted(
+        cache: ShapeCache,
+        evict_delay: u32,
+        evicted: BTreeMap<PatternKey, u64>,
+        evicted_cells: u64,
+    ) -> Self {
         Classifier {
             objects: BTreeMap::new(),
             owner: FxHashMap::default(),
@@ -192,8 +204,8 @@ impl Classifier {
             loose: 0,
             next_id: 0,
             started: false,
-            evicted: BTreeMap::new(),
-            evicted_cells: 0,
+            evicted,
+            evicted_cells,
             evict_delay,
             ships_safe: true,
         }
@@ -201,6 +213,11 @@ impl Classifier {
 
     pub fn into_cache(self) -> ShapeCache {
         self.cache
+    }
+
+    /// The cache, the evicted ships by pattern and their frozen cell count.
+    pub fn into_parts(self) -> (ShapeCache, BTreeMap<PatternKey, u64>, u64) {
+        (self.cache, self.evicted, self.evicted_cells)
     }
 
     /// Call once for the current generation, then after every
@@ -1111,5 +1128,22 @@ mod tests {
             tick(&mut u, &mut c);
         }
         assert_eq!(evicted_count(&c, GLIDER), 1);
+    }
+
+    #[test]
+    fn evicted_tallies_carry_over() {
+        let carried = BTreeMap::from([(key(GLIDER), 2)]);
+        let mut u = Universe::from_cells(at(BLOCK, 0, 0));
+        let mut c = Classifier::with_evicted(ShapeCache::default(), 10, carried.clone(), 10);
+        c.observe(&mut u);
+        tick(&mut u, &mut c);
+        assert_eq!(c.counts().ship, 10);
+        assert_eq!(c.counts().total(), u.population() + 10);
+        let expected = Census::from([(key(BLOCK), 1), (key(GLIDER), 2)]);
+        assert_eq!(c.census(), expected);
+        let (cache, evicted, cells) = c.into_parts();
+        assert!(!cache.is_empty());
+        assert_eq!(evicted, carried);
+        assert_eq!(cells, 10);
     }
 }
