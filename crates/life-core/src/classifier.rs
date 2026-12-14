@@ -14,16 +14,22 @@
 //! into the group. Each group's shape is looked up in the [`ShapeCache`]; a
 //! periodic one becomes a new object, anything else stays loose.
 //!
+//! A confirmed ship that stays safe ([`crate::safety`]) for the eviction delay
+//! is removed from the universe and only counted from then on. It owned all of
+//! the cells removed, so the rule above still holds.
+//!
 //! Work per tick: objects that are not still lifes are checked every tick;
 //! still lifes only when a tile around them changed; loose cells are regrouped
 //! on the cadence of decision 5. Every container that is iterated is ordered,
 //! so the result does not depend on hash order.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::grouping::links;
 use crate::pattern::{Category, PatternKey, Periodic, ShapeCache, Verdict};
+use crate::safety::{DIRECTIONS, is_safe, project};
 use crate::shape::{normalize, translate};
 use crate::{Cell, Rect, TileCoord, Universe};
 
@@ -82,6 +88,8 @@ pub struct Object {
     pub anchor: Cell,
     /// Ticks since the object was found.
     pub age: u64,
+    /// For a safe ship, the `observe` calls since it was first found safe.
+    safe_for: Option<u32>,
 }
 
 impl Object {
@@ -121,6 +129,10 @@ impl Object {
         self.pattern.phases[phase as usize].len() as u64
     }
 
+    fn is_confirmed_ship(&self) -> bool {
+        self.category() == Category::Ship
+    }
+
     fn is_still(&self) -> bool {
         self.pattern.period == 1
     }
@@ -154,7 +166,9 @@ pub struct Classifier {
     /// False until the first `observe`.
     started: bool,
     evicted: BTreeMap<PatternKey, u64>,
-    #[expect(dead_code, reason = "read by ship eviction (plan Task 7)")]
+
+    /// Cells the evicted ships had when they were removed.
+    evicted_cells: u64,
     evict_delay: u32,
 }
 
@@ -174,6 +188,7 @@ impl Classifier {
             next_id: 0,
             started: false,
             evicted: BTreeMap::new(),
+            evicted_cells: 0,
             evict_delay,
         }
     }
@@ -199,6 +214,7 @@ impl Classifier {
         if loose <= EVERY_TICK_LOOSE_LIMIT || generation.is_multiple_of(SLOW_REGROUP_EVERY) {
             self.regroup(u);
         }
+        self.evict(u);
         self.update_counts(u);
     }
 
@@ -209,7 +225,8 @@ impl Classifier {
             .map_or(Category::Other, |id| self.objects[id].category())
     }
 
-    /// Live cells by category, as of the last `observe`.
+    /// Cells by category, as of the last `observe`. Evicted ships still count,
+    /// as ship cells, so the total is the population plus their cells.
     pub fn counts(&self) -> Counts {
         self.counts
     }
@@ -243,6 +260,22 @@ impl Classifier {
 
     pub fn evicted(&self) -> &BTreeMap<PatternKey, u64> {
         &self.evicted
+    }
+
+    /// True if `id` is a ship that nothing on the plane can reach.
+    pub fn ship_is_safe(&self, id: u64, u: &Universe) -> bool {
+        let ship = self.objects.get(&id).filter(|o| o.is_confirmed_ship());
+        ship.is_some_and(|o| Frontier::new(self, u).is_safe(o))
+    }
+
+    /// True if every object shaped like a ship is safe; one not yet confirmed
+    /// does not count as safe.
+    pub fn all_ships_safe(&self, u: &Universe) -> bool {
+        let frontier = Frontier::new(self, u);
+        self.objects
+            .values()
+            .filter(|o| o.pattern.category() == Category::Ship)
+            .all(|o| o.confirmed() && frontier.is_safe(o))
     }
 
     /// Any pattern tracked in this run.
@@ -374,6 +407,7 @@ impl Classifier {
             pattern,
             anchor,
             age: 0,
+            safe_for: None,
         };
         for c in o.cells() {
             self.owner.insert(c, id);
@@ -413,6 +447,60 @@ impl Classifier {
         }
     }
 
+    /// Removes the ships that have been safe for `evict_delay` `observe` calls
+    /// after the one that found them safe.
+    fn evict(&mut self, u: &mut Universe) {
+        if self.evict_delay == u32::MAX {
+            return;
+        }
+        let safe = self.safe_ships(u, |_| true);
+        for o in self.objects.values_mut() {
+            o.safe_for = safe
+                .contains(&o.id)
+                .then(|| o.safe_for.map_or(0, |n| n + 1));
+        }
+        // An eviction can only free other ships, so just the ones not yet
+        // safe are tested again.
+        while self.remove_waited(u) {
+            for id in self.safe_ships(u, |o| o.safe_for.is_none()) {
+                let o = self.objects.get_mut(&id).expect("a tested ship");
+                o.safe_for = Some(0);
+            }
+        }
+    }
+
+    /// The safe ships among those `test` picks, all judged on the same plane.
+    fn safe_ships(&self, u: &Universe, test: impl Fn(&Object) -> bool) -> BTreeSet<u64> {
+        let frontier = Frontier::new(self, u);
+        self.objects
+            .values()
+            .filter(|o| o.is_confirmed_ship() && test(o) && frontier.is_safe(o))
+            .map(|o| o.id)
+            .collect()
+    }
+
+    /// Evicts every ship whose wait is over; true if there was one.
+    fn remove_waited(&mut self, u: &mut Universe) -> bool {
+        let delay = self.evict_delay;
+        let waited: Vec<u64> = self
+            .objects
+            .values()
+            .filter(|o| o.safe_for.is_some_and(|n| n >= delay))
+            .map(|o| o.id)
+            .collect();
+        for &id in &waited {
+            let o = self.objects.remove(&id).expect("a waiting ship");
+            let cells = o.cells();
+            for c in &cells {
+                self.owner.remove(c);
+            }
+            u.remove(&cells);
+            self.evicted_cells += cells.len() as u64;
+            *self.evicted.entry(o.pattern.key.clone()).or_default() += 1;
+        }
+        !waited.is_empty()
+    }
+
     /// Step 4.
     fn update_counts(&mut self, u: &Universe) {
         let mut counts = Counts::default();
@@ -421,7 +509,107 @@ impl Classifier {
         }
         self.loose = u.population() - self.owner.len() as u64;
         counts.other += self.loose;
+        counts.ship += self.evicted_cells;
         self.counts = counts;
+    }
+}
+
+/// The velocity of a ship: its displacement over one period.
+#[derive(Clone, Copy)]
+struct Velocity {
+    dx: i32,
+    dy: i32,
+    period: i32,
+}
+
+impl Velocity {
+    fn of(p: &Periodic) -> Self {
+        Velocity {
+            dx: p.dx,
+            dy: p.dy,
+            period: p.period as i32,
+        }
+    }
+
+    fn same(self, o: Velocity) -> bool {
+        self.dx * o.period == o.dx * self.period && self.dy * o.period == o.dy * self.period
+    }
+}
+
+/// The confirmed ships sharing a velocity, as far as they reach in each of
+/// [`DIRECTIONS`].
+struct Fleet {
+    velocity: Velocity,
+    max: [i32; 8],
+}
+
+/// How far the live cells reach, for testing ships against one state of the
+/// plane. Cells of no confirmed ship are scanned at most once per direction.
+struct Frontier<'a> {
+    classifier: &'a Classifier,
+    u: &'a Universe,
+    /// Over the live cells belonging to no confirmed ship.
+    rest: [OnceCell<Option<i32>>; 8],
+    fleets: Vec<Fleet>,
+}
+
+impl<'a> Frontier<'a> {
+    fn new(classifier: &'a Classifier, u: &'a Universe) -> Self {
+        let mut fleets: Vec<Fleet> = Vec::new();
+        for o in classifier.objects.values() {
+            if !o.is_confirmed_ship() {
+                continue;
+            }
+            let velocity = Velocity::of(&o.pattern);
+            let i = fleets
+                .iter()
+                .position(|f| f.velocity.same(velocity))
+                .unwrap_or_else(|| {
+                    fleets.push(Fleet {
+                        velocity,
+                        max: [i32::MIN; 8],
+                    });
+                    fleets.len() - 1
+                });
+            for c in o.cells() {
+                for (max, dir) in fleets[i].max.iter_mut().zip(DIRECTIONS) {
+                    *max = (*max).max(project(c, dir));
+                }
+            }
+        }
+        Frontier {
+            classifier,
+            u,
+            rest: Default::default(),
+            fleets,
+        }
+    }
+
+    /// The safety test for a confirmed ship. Ships of its own velocity, itself
+    /// among them, do not count against it.
+    fn is_safe(&self, ship: &Object) -> bool {
+        let velocity = Velocity::of(&ship.pattern);
+        let upcoming: Vec<Vec<Cell>> = (0..u64::from(ship.pattern.period))
+            .map(|k| translate(&ship.pattern.cells_at(ship.age + k), ship.anchor))
+            .collect();
+        is_safe(&upcoming, (velocity.dx, velocity.dy), &|dir| {
+            let i = DIRECTIONS
+                .iter()
+                .position(|&d| d == dir)
+                .expect("one of the eight directions");
+            let rest = *self.rest[i].get_or_init(|| {
+                self.u.max_projection(dir, &|c| {
+                    let owner = self.classifier.owner.get(&c);
+                    owner.is_some_and(|id| self.classifier.objects[id].is_confirmed_ship())
+                })
+            });
+            self.fleets
+                .iter()
+                .filter(|f| !f.velocity.same(velocity))
+                .map(|f| f.max[i])
+                .chain(rest)
+                .max()
+        })
     }
 }
 
@@ -503,6 +691,9 @@ mod tests {
     use crate::soup::{SoupKind, SoupSpec, Symmetry, Template, generate};
 
     const BLOCK: &str = "2o$2o!";
+    const LWSS: &str = "bo2bo$o4b$o3bo$4o!";
+    /// A glider heading up and to the left.
+    const GLIDER_NW: &str = "3o$o$bo!";
     const BLINKER: &str = "3o!";
     const GLIDER: &str = "bo$2bo$3o!";
     const R_PENTOMINO: &str = "b2o$2o$bo!";
@@ -724,5 +915,135 @@ mod tests {
             assert_eq!(large(&c), tested, "at {}", u.generation());
         }
         assert!(large_group_seen, "the test needs a large group to defer");
+    }
+
+    /// Like [`run`] with no ticks, but with eviction after `delay`.
+    fn start(cells: Vec<Cell>, delay: u32) -> (Universe, Classifier) {
+        let mut u = Universe::from_cells(cells);
+        let mut c = Classifier::new(ShapeCache::default(), delay);
+        c.observe(&mut u);
+        (u, c)
+    }
+
+    fn block_and_leaving_glider(delay: u32) -> (Universe, Classifier) {
+        let mut cells = at(BLOCK, 0, 0);
+        cells.extend(at(GLIDER, 10, 10));
+        start(cells, delay)
+    }
+
+    /// The ids of the objects shaped like `text`.
+    fn ids(c: &Classifier, text: &str) -> Vec<u64> {
+        let key = key(text);
+        c.objects()
+            .filter(|o| o.pattern.key == key)
+            .map(|o| o.id)
+            .collect()
+    }
+
+    fn evicted_count(c: &Classifier, text: &str) -> u64 {
+        c.evicted().get(&key(text)).copied().unwrap_or(0)
+    }
+
+    #[test]
+    fn glider_leaving_block_is_evicted() {
+        let (mut u, mut c) = block_and_leaving_glider(10);
+        // Found safe when confirmed, at generation 4, so evicted at 14.
+        for _ in 0..13 {
+            tick(&mut u, &mut c);
+        }
+        assert_eq!(u.population(), 9);
+        assert_eq!(evicted_count(&c, GLIDER), 0);
+        for _ in 13..40 {
+            tick(&mut u, &mut c);
+            assert_eq!(u.population(), 4, "at {}", u.generation());
+            assert_eq!(c.counts().ship, 5);
+            assert_eq!(evicted_count(&c, GLIDER), 1);
+        }
+        assert!(ids(&c, GLIDER).is_empty());
+        let expected = Census::from([(key(BLOCK), 1), (key(GLIDER), 1)]);
+        assert_eq!(c.census(), expected);
+    }
+
+    #[test]
+    fn glider_towards_block_never_safe() {
+        let mut cells = at(BLOCK, 0, 0);
+        cells.extend(at(GLIDER, -30, -30));
+        let (mut u, mut c) = start(cells, 10);
+        let has_ship = |c: &Classifier| c.objects().any(|o| o.pattern.category() == Category::Ship);
+        while has_ship(&c) {
+            assert!(!c.all_ships_safe(&u), "at {}", u.generation());
+            assert!(u.generation() < 300, "the glider never reached the block");
+            tick(&mut u, &mut c);
+        }
+        assert!(u.generation() > 50, "lost at {}", u.generation());
+        assert!(c.evicted().is_empty());
+    }
+
+    #[test]
+    fn trailing_glider_freed_by_eviction() {
+        let mut cells = at(LWSS, 0, 0);
+        cells.extend(at(GLIDER_NW, 20, 0));
+        let (mut u, mut c) = start(cells, 10);
+        let (mut lwss_gone, mut glider_gone) = (None, None);
+        for _ in 0..60 {
+            tick(&mut u, &mut c);
+            if evicted_count(&c, LWSS) == 0 {
+                for id in ids(&c, GLIDER_NW) {
+                    assert!(!c.ship_is_safe(id, &u), "at {}", u.generation());
+                }
+            }
+            if evicted_count(&c, LWSS) == 1 {
+                lwss_gone.get_or_insert(u.generation());
+            }
+            if evicted_count(&c, GLIDER_NW) == 1 {
+                glider_gone.get_or_insert(u.generation());
+            }
+        }
+        let (lwss_gone, glider_gone) = (lwss_gone.unwrap(), glider_gone.unwrap());
+        assert!(glider_gone >= lwss_gone + 10, "{lwss_gone} {glider_gone}");
+        assert_eq!(u.population(), 0);
+        // The LWSS left on an odd generation, with 12 cells, the glider with 5.
+        assert_eq!(c.counts().ship, 17);
+    }
+
+    #[test]
+    fn same_velocity_ships_ignore_each_other() {
+        // Level with each other across their course: neither is behind.
+        let mut cells = at(GLIDER, 0, 0);
+        cells.extend(at(GLIDER, 10, -10));
+        let (mut u, mut c) = start(cells, u32::MAX);
+        for _ in 0..4 {
+            tick(&mut u, &mut c);
+        }
+        let gliders = ids(&c, GLIDER);
+        assert_eq!(gliders.len(), 2);
+        for id in gliders {
+            assert!(c.ship_is_safe(id, &u));
+        }
+        assert!(c.all_ships_safe(&u));
+    }
+
+    #[test]
+    fn eviction_disabled_keeps_ship() {
+        let (mut u, mut c) = block_and_leaving_glider(u32::MAX);
+        for _ in 0..100 {
+            tick(&mut u, &mut c);
+        }
+        assert_eq!(u.population(), 9);
+        assert!(c.evicted().is_empty());
+        let gliders = ids(&c, GLIDER);
+        assert_eq!(gliders.len(), 1);
+        assert!(c.ship_is_safe(gliders[0], &u));
+        assert!(!c.ship_is_safe(ids(&c, BLOCK)[0], &u), "not a ship");
+    }
+
+    #[test]
+    fn graph_has_no_drop_on_eviction() {
+        let (mut u, mut c) = block_and_leaving_glider(10);
+        for _ in 0..=60 {
+            assert_eq!(c.counts().total(), 9, "at {}", u.generation());
+            tick(&mut u, &mut c);
+        }
+        assert_eq!(evicted_count(&c, GLIDER), 1);
     }
 }

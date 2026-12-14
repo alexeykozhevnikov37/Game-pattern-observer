@@ -6,6 +6,7 @@ pub mod grouping;
 pub mod pattern;
 pub mod rle;
 pub mod rng;
+pub mod safety;
 pub mod shape;
 pub mod soup;
 
