@@ -354,6 +354,81 @@ mod tests {
         assert_eq!(soup(rect(8, 8, 0.5), Symmetry::None, 1), golden);
     }
 
+    // Recorded once, like `golden_rect_soup`.
+    #[test]
+    fn golden_circle_soup() {
+        let golden: Vec<Cell> = vec![
+            (-2, 0),
+            (-2, 2),
+            (-1, 2),
+            (0, -2),
+            (0, -1),
+            (0, 0),
+            (0, 1),
+            (0, 2),
+            (0, 3),
+            (1, -2),
+            (1, 0),
+            (1, 1),
+            (2, -1),
+            (2, 1),
+        ];
+        assert_eq!(
+            soup(Template::Circle { r: 3, p: 0.5 }, Symmetry::None, 1),
+            golden
+        );
+    }
+
+    #[test]
+    fn golden_gradient_soup() {
+        let golden: Vec<Cell> = vec![
+            (-3, 0),
+            (-1, -2),
+            (-1, -1),
+            (-1, 0),
+            (0, 0),
+            (0, 1),
+            (1, 0),
+            (1, 1),
+            (2, 1),
+        ];
+        assert_eq!(
+            soup(Template::Gradient { r: 4, p: 0.8 }, Symmetry::None, 1),
+            golden
+        );
+    }
+
+    #[test]
+    fn golden_lines_soup() {
+        let lines = Template::Lines {
+            m: 8,
+            n: 6,
+            count: 2,
+        };
+        let golden: Vec<Cell> = vec![(-1, 1), (0, 1), (1, 0), (2, 0), (3, -1), (3, 0)];
+        assert_eq!(soup(lines, Symmetry::None, 1), golden);
+    }
+
+    #[test]
+    fn golden_centre_symmetric_soup() {
+        // Even width and odd height: the middle row maps onto itself.
+        let golden: Vec<Cell> = vec![
+            (-3, 0),
+            (-2, 1),
+            (-2, 2),
+            (-1, -1),
+            (-1, 0),
+            (-1, 2),
+            (0, -2),
+            (0, 0),
+            (0, 1),
+            (1, -2),
+            (1, -1),
+            (2, 0),
+        ];
+        assert_eq!(soup(rect(6, 5, 0.5), Symmetry::Centre, 1), golden);
+    }
+
     #[test]
     fn rect_centred_and_bounded() {
         let cells = soup(rect(16, 10, 1.0), Symmetry::None, 1);
