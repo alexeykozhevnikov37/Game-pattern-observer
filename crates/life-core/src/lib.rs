@@ -2,7 +2,9 @@
 
 pub mod engine;
 pub mod rle;
+pub mod rng;
 pub mod shape;
+pub mod soup;
 
 pub use engine::{TileCoord, Universe};
 
