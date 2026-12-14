@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashMap;
@@ -93,9 +93,38 @@ impl Catalogue {
         self.index.get(key).map(|&i| self.entries[i].name.as_str())
     }
 
-    /// Names a new shape and saves the file, if there is one. Nothing changes
-    /// on an error.
+    /// Names a new shape and saves the file, if there is one. The file is read
+    /// again first, so that names saved since it was loaded (by another window
+    /// or by hand) are kept and checked against. Nothing changes on an error;
+    /// a file that no longer parses is left as it is.
     pub fn add(&mut self, name: &str, pattern: &Periodic) -> Result<(), CatalogueError> {
+        let mut fresh = match &self.path {
+            Some(path) => match fs::read(path) {
+                Ok(bytes) => Catalogue::parse(&bytes)?,
+                // Written again from what this catalogue holds.
+                Err(e) if e.kind() == ErrorKind::NotFound => self.copy(),
+                Err(e) => return Err(CatalogueError::Io(e)),
+            },
+            None => self.copy(),
+        };
+        fresh.path = self.path.clone();
+        fresh.push(name, pattern)?;
+        fresh.save()?;
+        *self = fresh;
+        Ok(())
+    }
+
+    /// The entries and index, without the path.
+    fn copy(&self) -> Catalogue {
+        Catalogue {
+            entries: self.entries.clone(),
+            index: self.index.clone(),
+            path: None,
+        }
+    }
+
+    /// Adds the entry in memory only.
+    fn push(&mut self, name: &str, pattern: &Periodic) -> Result<(), CatalogueError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(CatalogueError::EmptyName);
@@ -118,10 +147,7 @@ impl Catalogue {
         });
         self.index
             .insert(pattern.key.clone(), self.entries.len() - 1);
-        self.save().inspect_err(|_| {
-            self.entries.pop();
-            self.index.remove(&pattern.key);
-        })
+        Ok(())
     }
 
     /// Writes the file through a temporary one, so that it is never half
@@ -137,7 +163,11 @@ impl Catalogue {
         let text = serde_json::to_string_pretty(&file).expect("entries serialise");
         let mut temporary = OsString::from(path);
         temporary.push(".tmp");
-        fs::write(&temporary, text)
+        fs::File::create(&temporary)
+            .and_then(|mut file| {
+                file.write_all(text.as_bytes())?;
+                file.sync_all()
+            })
             .and_then(|()| fs::rename(&temporary, path))
             .map_err(CatalogueError::Io)
     }
@@ -340,6 +370,44 @@ mod tests {
         ));
         assert_eq!(catalogue.name_of(&new.key), None);
         assert!(catalogue.entries().iter().all(|e| e.name != "my thing"));
+    }
+
+    #[test]
+    fn add_keeps_names_added_elsewhere() {
+        let (_dir, path) = scratch();
+        let mut first = Catalogue::load_or_init(&path).expect("created");
+        let mut second = Catalogue::load_or_init(&path).expect("readable");
+        let two_blocks = periodic(&shape(TWO_BLOCKS));
+        let fleet = periodic(&shape("bo$2bo$3o2$10bo$11bo$9b3o!"));
+        first.add("my thing", &two_blocks).expect("added");
+        // Checked against the file as it is now, not as it was loaded.
+        assert!(matches!(
+            second.add("my thing", &fleet),
+            Err(CatalogueError::DuplicateName(_))
+        ));
+        assert!(matches!(
+            second.add("another", &two_blocks),
+            Err(CatalogueError::AlreadyNamed(name)) if name == "my thing"
+        ));
+        second.add("my fleet", &fleet).expect("added");
+        assert_eq!(second.name_of(&two_blocks.key), Some("my thing"));
+        let read = Catalogue::load_or_init(&path).expect("readable");
+        assert_eq!(read.name_of(&two_blocks.key), Some("my thing"));
+        assert_eq!(read.name_of(&fleet.key), Some("my fleet"));
+    }
+
+    #[test]
+    fn add_refuses_a_file_that_no_longer_parses() {
+        let (_dir, path) = scratch();
+        let mut catalogue = Catalogue::load_or_init(&path).expect("created");
+        fs::write(&path, "{oops").expect("written");
+        let new = periodic(&shape(TWO_BLOCKS));
+        assert!(matches!(
+            catalogue.add("my thing", &new),
+            Err(CatalogueError::Corrupt(_))
+        ));
+        assert_eq!(fs::read_to_string(&path).expect("read"), "{oops");
+        assert_eq!(catalogue.name_of(&new.key), None);
     }
 
     #[test]
