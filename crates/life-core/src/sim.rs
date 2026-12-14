@@ -22,11 +22,17 @@ pub struct Simulation {
     pub classifier: Classifier,
     outcome: Option<Outcome>,
     initial_population: u64,
+    /// [`STEP_LIMIT`], except in tests of the limit.
+    step_limit: u64,
 }
 
 impl Simulation {
     /// Starts from `cells` at generation 0 and observes that generation.
     pub fn new(cells: &[Cell], cache: ShapeCache, evict_delay: u32) -> Self {
+        Self::with_limit(cells, cache, evict_delay, STEP_LIMIT)
+    }
+
+    fn with_limit(cells: &[Cell], cache: ShapeCache, evict_delay: u32, step_limit: u64) -> Self {
         let mut universe = Universe::from_cells(cells.iter().copied());
         let mut classifier = Classifier::new(cache, evict_delay);
         let initial_population = universe.population();
@@ -36,6 +42,7 @@ impl Simulation {
             classifier,
             outcome: None,
             initial_population,
+            step_limit,
         };
         sim.outcome = sim.judge();
         sim
@@ -66,7 +73,7 @@ impl Simulation {
     fn judge(&self) -> Option<Outcome> {
         if self.classifier.settled() {
             Some(Outcome::Settled)
-        } else if self.universe.generation() >= STEP_LIMIT {
+        } else if self.universe.generation() >= self.step_limit {
             Some(Outcome::StepLimit)
         } else {
             None
@@ -85,7 +92,16 @@ pub struct RunResult {
 /// Runs `cells` to the stop rule, generation by generation, with eviction
 /// after [`EVICT_DELAY`]. Returns the cache for the next run.
 pub fn run_live(cells: &[Cell], cache: ShapeCache) -> (RunResult, ShapeCache) {
-    let mut sim = Simulation::new(cells, cache, EVICT_DELAY);
+    run_live_with_limit(cells, cache, STEP_LIMIT)
+}
+
+/// [`run_live`] with another step limit.
+pub(crate) fn run_live_with_limit(
+    cells: &[Cell],
+    cache: ShapeCache,
+    limit: u64,
+) -> (RunResult, ShapeCache) {
+    let mut sim = Simulation::with_limit(cells, cache, EVICT_DELAY, limit);
     let outcome = loop {
         if let Some(outcome) = sim.step() {
             break outcome;

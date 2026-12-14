@@ -12,6 +12,7 @@ pub mod safety;
 pub mod shape;
 pub mod sim;
 pub mod soup;
+pub mod stats;
 
 pub use engine::{TileCoord, Universe};
 

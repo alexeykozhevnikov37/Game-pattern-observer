@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use crate::classifier::{Census, Classifier};
 use crate::pattern::{PatternKey, ShapeCache};
-use crate::sim::{EVICT_DELAY, Outcome, RunResult, run_live};
+use crate::sim::{EVICT_DELAY, Outcome, RunResult, run_live_with_limit};
 use crate::{Cell, STEP_LIMIT, Universe};
 
 /// The lag at which the population must repeat.
@@ -53,6 +53,16 @@ struct Carry {
 /// with `run_live`, whose result is returned. Returns the cache for the next
 /// run.
 pub fn run_fast(cells: &[Cell], cache: ShapeCache) -> (RunResult, ShapeCache) {
+    run_fast_with_limit(cells, cache, STEP_LIMIT)
+}
+
+/// [`run_fast`] with another step limit, so that tests can make a soup count
+/// as unsettled.
+pub fn run_fast_with_limit(
+    cells: &[Cell],
+    cache: ShapeCache,
+    limit: u64,
+) -> (RunResult, ShapeCache) {
     let mut u = Universe::from_cells(cells.iter().copied());
     let initial_population = u.population();
     let mut carry = Carry {
@@ -62,7 +72,7 @@ pub fn run_fast(cells: &[Cell], cache: ShapeCache) -> (RunResult, ShapeCache) {
     };
     let mut history: VecDeque<u64> = VecDeque::with_capacity(HISTORY + 1);
     let (outcome, census) = 'run: loop {
-        if let Some(end) = check(&mut u, &mut carry) {
+        if let Some(end) = check(&mut u, &mut carry, limit) {
             break end;
         }
         // Every check that does not end the run has failed.
@@ -70,7 +80,7 @@ pub fn run_fast(cells: &[Cell], cache: ShapeCache) -> (RunResult, ShapeCache) {
         history.clear();
         history.push_back(u.population() + carry.evicted_cells);
         loop {
-            if u.generation() >= STEP_LIMIT {
+            if u.generation() >= limit {
                 break 'run (Outcome::StepLimit, Census::new());
             }
             u.step();
@@ -88,7 +98,7 @@ pub fn run_fast(cells: &[Cell], cache: ShapeCache) -> (RunResult, ShapeCache) {
         }
     };
     if outcome == Outcome::StepLimit {
-        return run_live(cells, carry.cache);
+        return run_live_with_limit(cells, carry.cache, limit);
     }
     let result = RunResult {
         outcome,
@@ -108,7 +118,7 @@ fn repeats(history: &VecDeque<u64>) -> bool {
 /// Watches `u` from its current generation with a fresh classifier. Returns
 /// how the run ended, or `None` if the check was abandoned; the cache and the
 /// evicted ships go back into `carry` either way.
-fn check(u: &mut Universe, carry: &mut Carry) -> Option<(Outcome, Census)> {
+fn check(u: &mut Universe, carry: &mut Carry, limit: u64) -> Option<(Outcome, Census)> {
     let mut c = Classifier::with_evicted(
         std::mem::take(&mut carry.cache),
         EVICT_DELAY,
@@ -121,7 +131,7 @@ fn check(u: &mut Universe, carry: &mut Carry) -> Option<(Outcome, Census)> {
     let end = loop {
         if c.settled() {
             break Some(Outcome::Settled);
-        } else if u.generation() >= STEP_LIMIT {
+        } else if u.generation() >= limit {
             break Some(Outcome::StepLimit);
         } else if u.generation() - start >= CHECK_TICKS && c.loose_count() > 0 {
             break None;
@@ -137,10 +147,10 @@ fn check(u: &mut Universe, carry: &mut Carry) -> Option<(Outcome, Census)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::STEP_LIMIT;
     use crate::catalogue::Catalogue;
     use crate::rle;
     use crate::shape::translate;
+    use crate::sim::run_live;
     use crate::soup::{SoupKind, SoupSpec, Symmetry, Template, generate};
 
     const BLOCK: &str = "2o$2o!";
@@ -272,5 +282,24 @@ mod tests {
             a.generation,
             b.generation
         );
+    }
+
+    #[test]
+    fn lower_limit_applies_to_checks_and_live_rerun() {
+        let cells = at(R_PENTOMINO, 0, 0);
+        let settles = live(&cells).generation;
+        assert!(
+            fast(&cells).generation > settles,
+            "the rerun is not reached"
+        );
+        let limited = |limit| run_fast_with_limit(&cells, ShapeCache::default(), limit).0;
+        // Only the live rerun can settle within the limit.
+        let r = limited(settles);
+        assert_eq!((r.outcome, r.generation), (Outcome::Settled, settles));
+        // And it must stop at the limit too.
+        for limit in [settles - 1, 10, 0] {
+            let r = limited(limit);
+            assert_eq!((r.outcome, r.generation), (Outcome::StepLimit, limit));
+        }
     }
 }
