@@ -8,6 +8,7 @@ pub mod rle;
 pub mod rng;
 pub mod safety;
 pub mod shape;
+pub mod sim;
 pub mod soup;
 
 pub use engine::{TileCoord, Universe};

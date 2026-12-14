@@ -31,7 +31,7 @@ use crate::grouping::links;
 use crate::pattern::{Category, PatternKey, Periodic, ShapeCache, Verdict};
 use crate::safety::{DIRECTIONS, is_safe, project};
 use crate::shape::{normalize, translate};
-use crate::{Cell, Rect, TileCoord, Universe};
+use crate::{Cell, PERIOD_LIMIT, Rect, TileCoord, Universe};
 
 /// Loose cells are regrouped every tick while there are at most this many.
 const EVERY_TICK_LOOSE_LIMIT: u64 = 20_000;
@@ -170,6 +170,9 @@ pub struct Classifier {
     /// Cells the evicted ships had when they were removed.
     evicted_cells: u64,
     evict_delay: u32,
+    /// Every object shaped like a ship is confirmed and safe, as of the last
+    /// `observe` and on the plane it left.
+    ships_safe: bool,
 }
 
 impl Classifier {
@@ -190,6 +193,7 @@ impl Classifier {
             evicted: BTreeMap::new(),
             evicted_cells: 0,
             evict_delay,
+            ships_safe: true,
         }
     }
 
@@ -276,6 +280,45 @@ impl Classifier {
             .values()
             .filter(|o| o.pattern.category() == Category::Ship)
             .all(|o| o.confirmed() && frontier.is_safe(o))
+    }
+
+    /// The stop rule (spec §8), as of the last `observe`: true if nothing is
+    /// alive, or if there are no loose cells, every object is confirmed,
+    /// every ship is safe, and every two neighbouring non-ships of different
+    /// periods have been seen together through all their phase combinations.
+    pub fn settled(&self) -> bool {
+        if self.loose > 0 {
+            return false;
+        }
+        self.objects.is_empty()
+            || (self.ships_safe
+                && self.objects.values().all(Object::confirmed)
+                && self.phases_seen())
+    }
+
+    /// No two non-ships of different periods whose boundaries, each grown by
+    /// one cell, meet are younger than the lcm of their periods. A pair can
+    /// only fail while one of them is younger than its period times
+    /// [`PERIOD_LIMIT`], so only those objects are scanned against the rest.
+    fn phases_seen(&self) -> bool {
+        let fixed: Vec<(&Object, Rect)> = self
+            .objects
+            .values()
+            .filter(|o| o.pattern.category() != Category::Ship)
+            .map(|o| (o, o.boundary().expand(1)))
+            .collect();
+        let young = fixed
+            .iter()
+            .filter(|(o, _)| o.age < u64::from(o.pattern.period * PERIOD_LIMIT));
+        for (a, box_a) in young {
+            for (b, box_b) in &fixed {
+                let (pa, pb) = (a.pattern.period, b.pattern.period);
+                if pa != pb && a.age.min(b.age) < lcm(pa, pb) && box_a.intersects(box_b) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// Any pattern tracked in this run.
@@ -447,26 +490,31 @@ impl Classifier {
         }
     }
 
-    /// Removes the ships that have been safe for `evict_delay` `observe` calls
-    /// after the one that found them safe.
+    /// Marks the safe ships, removes the ones that have been safe for
+    /// `evict_delay` `observe` calls after the one that found them safe
+    /// (none if eviction is disabled), and records whether every ship left
+    /// is safe.
     fn evict(&mut self, u: &mut Universe) {
-        if self.evict_delay == u32::MAX {
-            return;
-        }
         let safe = self.safe_ships(u, |_| true);
         for o in self.objects.values_mut() {
             o.safe_for = safe
                 .contains(&o.id)
-                .then(|| o.safe_for.map_or(0, |n| n + 1));
+                .then(|| o.safe_for.map_or(0, |n| n.saturating_add(1)));
         }
         // An eviction can only free other ships, so just the ones not yet
         // safe are tested again.
-        while self.remove_waited(u) {
+        while self.evict_delay != u32::MAX && self.remove_waited(u) {
             for id in self.safe_ships(u, |o| o.safe_for.is_none()) {
                 let o = self.objects.get_mut(&id).expect("a tested ship");
                 o.safe_for = Some(0);
             }
         }
+        // Only confirmed ships are ever marked safe.
+        self.ships_safe = self
+            .objects
+            .values()
+            .filter(|o| o.pattern.category() == Category::Ship)
+            .all(|o| o.safe_for.is_some());
     }
 
     /// The safe ships among those `test` picks, all judged on the same plane.
@@ -623,6 +671,14 @@ fn holds(u: &Universe, cells: &[Cell]) -> bool {
                 cells.binary_search(&n).is_ok() || !u.get(n)
             })
         })
+}
+
+fn lcm(a: u32, b: u32) -> u64 {
+    let (mut x, mut y) = (a, b);
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    u64::from(a / x) * u64::from(b)
 }
 
 /// The tile holding a cell (see [`TileCoord`]).

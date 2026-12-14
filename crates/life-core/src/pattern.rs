@@ -67,6 +67,8 @@ pub struct Periodic {
     /// shape's coordinates (true positions, not re-normalised), sorted.
     pub phases: Vec<Vec<Cell>>,
     pub key: PatternKey,
+    /// The box holding every phase, so it is not rebuilt per call.
+    union_box: Rect,
 }
 
 impl Periodic {
@@ -93,12 +95,11 @@ impl Periodic {
     /// For a ship, the bounding box of its cells at `age`; for anything else,
     /// the box holding every phase.
     pub fn boundary_at(&self, age: u64) -> Rect {
-        let cells = if self.category() == Category::Ship {
-            self.cells_at(age)
+        if self.category() == Category::Ship {
+            bbox(&self.cells_at(age)).expect("a periodic pattern has live cells")
         } else {
-            self.phases.concat()
-        };
-        bbox(&cells).expect("a periodic pattern has live cells")
+            self.union_box
+        }
     }
 
     /// A short name for the pattern: the first 6 hex digits of the 64-bit
@@ -149,12 +150,14 @@ pub fn solo(normalized: &[Cell]) -> Verdict {
                 .all(|(&(sx, sy), &c)| (sx + dx, sy + dy) == c);
         if returned {
             let key = PatternKey::of_phases(&phases);
+            let union_box = bbox(&phases.concat()).expect("a periodic pattern has live cells");
             return Verdict::Periodic(Arc::new(Periodic {
                 period,
                 dx,
                 dy,
                 phases,
                 key,
+                union_box,
             }));
         }
         phases.push(cells);
