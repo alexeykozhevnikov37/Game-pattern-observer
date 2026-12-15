@@ -171,9 +171,10 @@ impl Object {
         self.pattern.period == 1
     }
 
-    /// Every tile that holds a cell within one cell of the object.
+    /// Every tile that holds a cell within two cells of the object: as far as
+    /// its mask reaches, because a live cell two away can join it.
     fn halo_tiles(&self) -> Vec<TileCoord> {
-        let b = self.boundary().expand(1);
+        let b = self.boundary().expand(2);
         let (t0, t1) = (tile_of((b.x0, b.y0)), tile_of((b.x1, b.y1)));
         (t0.1..=t1.1)
             .flat_map(|ty| (t0.0..=t1.0).map(move |tx| (tx, ty)))
@@ -1404,6 +1405,33 @@ mod tests {
         assert_eq!(c.census(), Census::from([(key(BI_BLOCK), 1)]));
         let expected = Census::from([(key(BLOCK), 1), (key(BI_BLOCK), 1)]);
         assert_eq!(c.detected(), &expected);
+    }
+
+    /// The gap is on the first block's side of a tile border, and nothing
+    /// changes on that side when the second block forms.
+    #[test]
+    fn a_late_second_block_across_a_tile_border_joins_the_first() {
+        // Becomes a block at (64, 10) after one tick.
+        let late = [(65, 9), (65, 10), (65, 11), (65, 12), (67, 9), (67, 10)];
+        let turned = |cells: Vec<Cell>| cells.into_iter().map(|(x, y)| (y, x)).collect();
+        for delay in [5, 70] {
+            for flip in [false, true] {
+                let (mut first, mut second) = (at(BLOCK, 61, 10), late.to_vec());
+                if flip {
+                    (first, second) = (turned(first), turned(second));
+                }
+                let (mut u, mut c) = run(first, delay);
+                for cell in second {
+                    u.set(cell, true);
+                }
+                for _ in 0..70 {
+                    tick(&mut u, &mut c);
+                }
+                assert_eq!(u.population(), 8);
+                let expected = Census::from([(key(BI_BLOCK), 1)]);
+                assert_eq!(c.census(), expected, "delay {delay}, flip {flip}");
+            }
+        }
     }
 
     #[test]
