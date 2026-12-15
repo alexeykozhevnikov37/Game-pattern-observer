@@ -30,7 +30,7 @@ Each is the builder's call and may be changed on review.
 2. **Template axes:** in "m×n", m is the width (x) and n the height (y).
 3. **Maximum template sizes:** m, n ≤ 4000; r ≤ 2000; line count ≤ 10,000; p in [0, 1]; m, n, r ≥ 1.
 4. **Classifier model:** tracked objects + loose cells (Task 6). Cells of a tracked object are never regrouped while its prediction holds, which is what makes a pulsar one pattern in every phase.
-5. **Grouping cadence (the §3 large-soup deferral):** tracked objects are verified every tick. Loose cells are regrouped every tick while there are at most 20,000 of them, otherwise on generations that are a multiple of 64. Groups larger than 256 cells are solo-tested only on ticks where `generation % 64 == 0`.
+5. **Grouping cadence (the §3 large-soup deferral):** tracked objects are verified every tick. Loose cells are regrouped every tick while there are at most 150,000 of them (raised from 20,000, which left still lifes red for up to 64 ticks and made the history graph saw), otherwise on generations that are a multiple of 64. Groups larger than 256 cells are solo-tested only on ticks where `generation % 64 == 0`.
 6. **Shape cache:** keyed by the translation-normalised cell list; lives for a whole headless worker thread, not one soup, because a verdict depends only on the shape.
 7. **Ship boundary:** for a ship, the bounding box of its current phase (gives the spec's glider 3×3 and LWSS 5×4); for everything else the bounding box of the union of phases.
 8. **Safety margin (§7):** see Task 7. The gap is exactly the derived minimum: 3 along an orthogonal direction, 5 along a diagonal one, checked at every phase. No extra slack (owner's decision).
