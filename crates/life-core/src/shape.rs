@@ -32,20 +32,22 @@ pub fn normalize(cells: &[Cell]) -> (Vec<Cell>, Cell) {
     (moved, offset)
 }
 
+/// The eight rotations and reflections of the plane, the identity first.
+pub(crate) const MAPS: [fn(Cell) -> Cell; 8] = [
+    |(x, y)| (x, y),
+    |(x, y)| (-y, x),
+    |(x, y)| (-x, -y),
+    |(x, y)| (y, -x),
+    |(x, y)| (-x, y),
+    |(x, y)| (-y, -x),
+    |(x, y)| (x, -y),
+    |(x, y)| (y, x),
+];
+
 /// The four rotations of the shape and of its mirror image, each normalised.
 /// The first entry is the shape as given.
 pub fn orientations(cells: &[Cell]) -> [Vec<Cell>; 8] {
-    let maps: [fn(Cell) -> Cell; 8] = [
-        |(x, y)| (x, y),
-        |(x, y)| (-y, x),
-        |(x, y)| (-x, -y),
-        |(x, y)| (y, -x),
-        |(x, y)| (-x, y),
-        |(x, y)| (-y, -x),
-        |(x, y)| (x, -y),
-        |(x, y)| (y, x),
-    ];
-    maps.map(|map| normalize(&cells.iter().map(|&c| map(c)).collect::<Vec<_>>()).0)
+    MAPS.map(|map| normalize(&cells.iter().map(|&c| map(c)).collect::<Vec<_>>()).0)
 }
 
 /// Every cell moved by `by`, in the same order.

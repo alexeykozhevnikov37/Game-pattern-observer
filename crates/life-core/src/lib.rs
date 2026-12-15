@@ -5,6 +5,7 @@ pub mod classifier;
 pub mod engine;
 pub mod fast;
 pub mod grouping;
+pub mod index;
 pub mod pattern;
 pub mod rle;
 pub mod rng;

@@ -89,6 +89,11 @@ impl Catalogue {
         &self.entries
     }
 
+    /// The shapes named, in no particular order.
+    pub fn keys(&self) -> impl Iterator<Item = &PatternKey> {
+        self.index.keys()
+    }
+
     pub fn name_of(&self, key: &PatternKey) -> Option<&str> {
         self.index.get(key).map(|&i| self.entries[i].name.as_str())
     }
