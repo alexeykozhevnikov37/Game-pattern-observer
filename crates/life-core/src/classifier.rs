@@ -173,6 +173,8 @@ pub struct Classifier {
     /// False until the first `observe`.
     started: bool,
     evicted: BTreeMap<PatternKey, u64>,
+    /// Objects confirmed so far, whatever became of them.
+    detected: Census,
 
     /// Cells the evicted ships had when they were removed.
     evicted_cells: u64,
@@ -209,6 +211,7 @@ impl Classifier {
             loose: 0,
             next_id: 0,
             started: false,
+            detected: evicted.clone(),
             evicted,
             evicted_cells,
             evict_delay,
@@ -242,6 +245,7 @@ impl Classifier {
         if loose <= EVERY_TICK_LOOSE_LIMIT || generation.is_multiple_of(SLOW_REGROUP_EVERY) {
             self.regroup(u);
         }
+        self.record_detected();
         self.evict(u);
         self.update_counts(u);
     }
@@ -284,6 +288,13 @@ impl Classifier {
             *census.entry(o.pattern.key.clone()).or_default() += 1;
         }
         census
+    }
+
+    /// Every pattern confirmed so far, by kind, destroyed ones and evicted
+    /// ships included. One that formed again after it was destroyed counts
+    /// again.
+    pub fn detected(&self) -> &Census {
+        &self.detected
     }
 
     pub fn evicted(&self) -> &BTreeMap<PatternKey, u64> {
@@ -524,6 +535,16 @@ impl Classifier {
                 if ids.is_empty() {
                     self.still_near.remove(&t);
                 }
+            }
+        }
+    }
+
+    /// Counts the objects confirmed by this `observe`: an object's age equals
+    /// its period in exactly one.
+    fn record_detected(&mut self) {
+        for o in self.objects.values() {
+            if o.age == u64::from(o.pattern.period) {
+                *self.detected.entry(o.pattern.key.clone()).or_default() += 1;
             }
         }
     }
@@ -1167,9 +1188,72 @@ mod tests {
         assert_eq!(c.counts().total(), u.population() + 10);
         let expected = Census::from([(key(BLOCK), 1), (key(GLIDER), 2)]);
         assert_eq!(c.census(), expected);
+        assert_eq!(c.detected(), &expected);
         let (cache, evicted, cells) = c.into_parts();
         assert!(!cache.is_empty());
         assert_eq!(evicted, carried);
         assert_eq!(cells, 10);
+    }
+
+    #[test]
+    fn a_pattern_is_detected_once_when_confirmed() {
+        let mut cells = at(BLOCK, 0, 0);
+        cells.extend(at(BLINKER, 0, 20));
+        cells.extend(at(GLIDER, 30, 30));
+        let (mut u, mut c) = run(cells, 0);
+        assert!(c.detected().is_empty());
+        tick(&mut u, &mut c);
+        assert_eq!(c.detected(), &Census::from([(key(BLOCK), 1)]));
+        for _ in 1..100 {
+            tick(&mut u, &mut c);
+        }
+        let once = Census::from([(key(BLOCK), 1), (key(BLINKER), 1), (key(GLIDER), 1)]);
+        assert_eq!(c.detected(), &once);
+    }
+
+    #[test]
+    fn a_block_formed_again_at_the_same_place_is_detected_again() {
+        // The debris destroys the block, which is back at generation 8.
+        let mut cells = at(BLOCK, 0, 0);
+        cells.extend([(4, 1), (5, 0), (5, 1), (5, 3)]);
+        let (u, c) = run(cells, 40);
+        let mut left = u.cells();
+        left.sort_unstable();
+        assert_eq!(left, at(BLOCK, 0, 0));
+        assert_eq!(c.census(), Census::from([(key(BLOCK), 1)]));
+        assert_eq!(c.detected(), &Census::from([(key(BLOCK), 2)]));
+    }
+
+    #[test]
+    fn a_block_that_becomes_a_bi_block_stays_detected() {
+        let mut cells = at(BLOCK, 0, 0);
+        cells.extend([(5, -1), (6, -2), (6, 0), (7, 0), (8, -1), (8, 0)]);
+        let (_, c) = run(cells, 40);
+        assert_eq!(c.census(), Census::from([(key(BI_BLOCK), 1)]));
+        let expected = Census::from([(key(BLOCK), 1), (key(BI_BLOCK), 1)]);
+        assert_eq!(c.detected(), &expected);
+    }
+
+    #[test]
+    fn an_evicted_ship_is_detected_once() {
+        let (mut u, mut c) = block_and_leaving_glider(10);
+        for _ in 0..40 {
+            tick(&mut u, &mut c);
+        }
+        assert_eq!(evicted_count(&c, GLIDER), 1);
+        let expected = Census::from([(key(BLOCK), 1), (key(GLIDER), 1)]);
+        assert_eq!(c.detected(), &expected);
+    }
+
+    #[test]
+    fn detected_is_never_below_the_census() {
+        let (mut u, mut c) = start(soup(32, 0.5, 7), 10);
+        for _ in 0..1000 {
+            tick(&mut u, &mut c);
+            for (key, n) in c.census() {
+                let detected = c.detected().get(&key).copied().unwrap_or(0);
+                assert!(detected >= n, "{detected} < {n} at {}", u.generation());
+            }
+        }
     }
 }
