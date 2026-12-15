@@ -26,7 +26,7 @@ use crate::{Cell, Rect, Universe};
 pub const FOUND_LIMIT: usize = 10_000;
 
 /// Live cells whose neighbours a walk reads.
-const WALK_CELLS: usize = 6;
+pub(crate) const WALK_CELLS: usize = 6;
 
 const NEIGHBOURS: [Cell; 8] = [
     (-1, -1),
@@ -234,7 +234,19 @@ impl PatternIndex {
     /// Every known pattern that fits with its first cell (the smallest) at
     /// `first`, larger ones first.
     pub fn matches_at(&self, first: Cell, alive: &dyn Fn(Cell) -> bool) -> Vec<Match> {
-        let Some(forms) = self.forms.get(&walk(first, alive)) else {
+        self.matches_in(first, |c| neighbourhood(c, alive), alive)
+    }
+
+    /// [`Self::matches_at`] where `around` gives the live neighbours of a cell
+    /// at once, as [`neighbourhood`] does. It is asked for cells less than
+    /// [`WALK_CELLS`] away from `first`.
+    pub(crate) fn matches_in(
+        &self,
+        first: Cell,
+        around: impl Fn(Cell) -> u8,
+        alive: &dyn Fn(Cell) -> bool,
+    ) -> Vec<Match> {
+        let Some(forms) = self.forms.get(&walk(first, around)) else {
             return Vec::new();
         };
         let mut matches: Vec<Match> = forms
@@ -328,12 +340,13 @@ impl Match {
 
 /// The walk key of the pattern consisting of `cells` (sorted).
 fn key_of(cells: &[Cell]) -> u64 {
-    walk(cells[0], &|c| cells.binary_search(&c).is_ok())
+    let alive = |c: Cell| cells.binary_search(&c).is_ok();
+    walk(cells[0], |c| neighbourhood(c, &alive))
 }
 
 /// Reads the neighbours of `first` and of the first live cells met from there,
 /// [`WALK_CELLS`] in all, and returns the bits read after a leading 1.
-fn walk(first: Cell, alive: &dyn Fn(Cell) -> bool) -> u64 {
+fn walk(first: Cell, around: impl Fn(Cell) -> u8) -> u64 {
     let mut met = [first; WALK_CELLS];
     let mut count = 1;
     let mut next = 0;
@@ -341,17 +354,31 @@ fn walk(first: Cell, alive: &dyn Fn(Cell) -> bool) -> u64 {
     while next < count {
         let (x, y) = met[next];
         next += 1;
-        for (dx, dy) in NEIGHBOURS {
+        let live = around((x, y));
+        key = key << 8 | u64::from(live);
+        let mut left = live;
+        while left != 0 && count < WALK_CELLS {
+            let (dx, dy) = NEIGHBOURS[left.trailing_zeros() as usize];
+            left &= left - 1;
             let n = (x + dx, y + dy);
-            let live = alive(n);
-            key = key << 1 | u64::from(live);
-            if live && count < WALK_CELLS && !met[..count].contains(&n) {
+            if !met[..count].contains(&n) {
                 met[count] = n;
                 count += 1;
             }
         }
     }
     key
+}
+
+/// The live neighbours of a cell: bit `i` is the one at `NEIGHBOURS[i]`, row by
+/// row from the north-west.
+fn neighbourhood((x, y): Cell, alive: &dyn Fn(Cell) -> bool) -> u8 {
+    NEIGHBOURS
+        .iter()
+        .enumerate()
+        .fold(0, |bits, (i, (dx, dy))| {
+            bits | u8::from(alive((x + dx, y + dy))) << i
+        })
 }
 
 /// The index of the builtin catalogue, made once.

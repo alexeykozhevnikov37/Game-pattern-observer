@@ -59,7 +59,7 @@ fn eviction_never_changes_census_quick() {
 }
 
 #[test]
-#[ignore = "about 95 s: run with --ignored"]
+#[ignore = "about 25 s with --release: run with --ignored"]
 fn eviction_never_changes_census() {
     compare(0..200);
 }

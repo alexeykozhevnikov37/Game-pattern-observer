@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::index::{Known, PatternIndex};
+use crate::index::{Known, PatternIndex, WALK_CELLS};
 use crate::observe::{AreaBits, AreaCoord, Observer, area_of, lcm};
 use crate::pattern::{Category, PatternKey, Periodic};
 use crate::safety::{DIRECTIONS, is_safe, project};
@@ -306,7 +306,9 @@ impl Classifier {
             // `changed_tiles` says nothing about cells set before the first
             // step, so everything alive starts loose.
             self.started = true;
-            self.dirty.extend(u.cells().into_iter().map(tile_of));
+            if let Some(all) = u.bounds() {
+                self.dirty.extend(u.tiles_in(all));
+            }
         }
         self.match_known(u);
         self.find_unknown(u);
@@ -437,12 +439,12 @@ impl Classifier {
     /// the others.
     fn verify(&mut self, u: &Universe) {
         let get = u.getter();
-        let mut woken = BTreeSet::new();
-        for t in u.changed_tiles() {
-            if let Some(ids) = self.still_near.get(t) {
-                woken.extend(ids.iter().copied());
-            }
-        }
+        let near = |t| self.still_near.get(t).into_iter().flatten().copied();
+        let mut woken: Vec<u64> = u.changed_tiles().iter().flat_map(near).collect();
+        woken.sort_unstable();
+        woken.dedup();
+        // Both go through the objects in the order of their ids.
+        let mut woken = woken.into_iter().peekable();
 
         let mut moved: Vec<u64> = Vec::new();
         let mut failed: Vec<u64> = Vec::new();
@@ -460,7 +462,8 @@ impl Classifier {
             }
             o.age += 1;
             o.tracked += 1;
-            if (!still || woken.contains(&o.id)) && !o.stands(u, &get) {
+            let wakes = woken.next_if_eq(&o.id).is_some();
+            if (!still || wakes) && !o.stands(u, &get) {
                 failed.push(o.id);
                 continue;
             }
@@ -515,8 +518,9 @@ impl Classifier {
             if loose == EMPTY {
                 continue;
             }
-            for c in cells_of(t, &first_cells(u, t, &loose)) {
-                for m in self.index.matches_at(c, &get) {
+            let near = Surroundings::new(u, t);
+            for c in cells_of(t, &near.first_cells(&loose)) {
+                for m in self.index.matches_in(c, |c| near.around(c), &get) {
                     matches.push((m.cells(), m));
                 }
             }
@@ -548,7 +552,15 @@ impl Classifier {
             true
         });
         let found = self.observer.observe(&areas, &|a| {
-            area_bits(&settled.left_in(u, (a.0 >> 2, a.1 >> 2)), a)
+            let t = (a.0 >> 2, a.1 >> 2);
+            let mut bits = u.tile(t).map_or([0; 16], |rows| area_bits(rows, a));
+            if let Some(rows) = settled.0.get(&t) {
+                let hidden = area_bits(rows, a);
+                for (row, hidden) in bits.iter_mut().zip(hidden) {
+                    *row &= !hidden;
+                }
+            }
+            bits
         });
         let known_before = self.index.len();
         for phases in found {
@@ -852,24 +864,61 @@ fn area_bits(rows: &Rows, a: AreaCoord) -> AreaBits {
     std::array::from_fn(|y| (rows[row + y] >> column) as u16)
 }
 
-/// The cells of `rows`, in tile `t`, that can be the first cell of a pattern:
-/// nothing is alive to the west, north-west, south-west or north of them.
-fn first_cells(u: &Universe, t: TileCoord, rows: &Rows) -> Rows {
-    let tile = |dx, dy| u.tile((t.0 + dx, t.1 + dy)).unwrap_or(&EMPTY);
-    let (west, here) = (tile(-1, 0), tile(0, 0));
-    // Rows -1..=64 of the tile, each with the same row of the tile to the west.
-    let mut live = [(0, 0); 66];
-    live[0] = (tile(-1, -1)[63], tile(0, -1)[63]);
-    for y in 0..64 {
-        live[y + 1] = (west[y], here[y]);
-    }
-    live[65] = (tile(-1, 1)[0], tile(0, 1)[0]);
-    let moved_east = |(west, here): (u64, u64)| here << 1 | west >> 63;
-    std::array::from_fn(|y| {
-        let west = moved_east(live[y]) | moved_east(live[y + 1]) | moved_east(live[y + 2]);
-        rows[y] & !(west | live[y].1)
-    })
+/// The live cells of a tile with those around it: rows -8 to 71 of the tile,
+/// each from column -32 (bit 0) to 95.
+struct Surroundings {
+    tile: TileCoord,
+    rows: [u128; 64 + 2 * Surroundings::ROWS],
 }
+
+impl Surroundings {
+    /// Rows kept above and below the tile.
+    const ROWS: usize = 8;
+    /// Columns kept on either side.
+    const COLUMNS: i32 = 32;
+
+    fn new(u: &Universe, t: TileCoord) -> Self {
+        let mut rows = [0; 64 + 2 * Self::ROWS];
+        let parts = [
+            (-1, 64 - Self::ROWS..64, 0),
+            (0, 0..64, Self::ROWS),
+            (1, 0..Self::ROWS, 64 + Self::ROWS),
+        ];
+        for (dy, from, to) in parts {
+            let [west, here, east] =
+                [-1, 0, 1].map(|dx| u.tile((t.0 + dx, t.1 + dy)).unwrap_or(&EMPTY));
+            for (y, row) in from.zip(&mut rows[to..]) {
+                *row = u128::from(west[y] >> 32)
+                    | u128::from(here[y]) << 32
+                    | u128::from(east[y]) << 96;
+            }
+        }
+        Surroundings { tile: t, rows }
+    }
+
+    /// The live neighbours of a cell near the tile, row by row from the
+    /// north-west, as [`PatternIndex::matches_in`] wants them.
+    fn around(&self, (x, y): Cell) -> u8 {
+        let column = x - (self.tile.0 << 6) + Self::COLUMNS - 1;
+        let row = (y - (self.tile.1 << 6)) as isize + Self::ROWS as isize;
+        let three = |row: isize| (self.rows[row as usize] >> column) as u8 & 7;
+        let beside = three(row);
+        three(row - 1) | (beside & 1) << 3 | (beside >> 2) << 4 | three(row + 1) << 5
+    }
+
+    /// Those of the given cells of the tile that can be the first cell of a
+    /// pattern: nothing is alive to the west, north-west, south-west or north.
+    fn first_cells(&self, cells: &Rows) -> Rows {
+        std::array::from_fn(|y| {
+            let [above, here, below] = [0, 1, 2].map(|i| self.rows[y + Self::ROWS - 1 + i]);
+            let before = (above | here | below) << 1 | above;
+            cells[y] & !((before >> Self::COLUMNS) as u64)
+        })
+    }
+}
+
+// A walk goes less than that far from its first cell, and reads one further.
+const _: () = assert!(WALK_CELLS <= Surroundings::ROWS);
 
 #[cfg(test)]
 mod tests {

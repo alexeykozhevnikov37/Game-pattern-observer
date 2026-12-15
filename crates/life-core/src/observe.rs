@@ -74,7 +74,10 @@ impl Area {
         let slot = (now % LIMIT as u64) as usize;
         let mut lag = 0;
         let mut longest = 0;
-        for p in 1..=self.known {
+        // In chaos nothing comes back, and there is no streak to end.
+        let back = self.history.iter().fold(false, |b, &h| b | (h == print));
+        let lags = if back || self.lag != 0 { self.known } else { 0 };
+        for p in 1..=lags {
             let then = if p <= slot {
                 slot - p
             } else {

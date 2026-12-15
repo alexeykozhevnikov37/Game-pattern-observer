@@ -145,7 +145,7 @@ fn matches_between_live_and_fast_quick() {
 }
 
 #[test]
-#[ignore = "about 25 min: run with --ignored, preferably with --release"]
+#[ignore = "about 4 min with --release: run with --ignored"]
 fn matches_between_live_and_fast() {
     compare(1);
 }
