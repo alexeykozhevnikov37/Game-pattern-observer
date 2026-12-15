@@ -30,6 +30,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 
 use crate::grouping::links;
+use crate::observe::lcm;
 use crate::pattern::{Category, PatternKey, Periodic, ShapeCache, Verdict};
 use crate::safety::{DIRECTIONS, is_safe, project};
 use crate::shape::{bbox, normalize, translate};
@@ -730,14 +731,6 @@ fn holds(get: &dyn Fn(Cell) -> bool, cells: &[Cell]) -> bool {
                 cells.binary_search(&n).is_ok() || !get(n)
             })
         })
-}
-
-fn lcm(a: u32, b: u32) -> u64 {
-    let (mut x, mut y) = (a, b);
-    while y != 0 {
-        (x, y) = (y, x % y);
-    }
-    u64::from(a / x) * u64::from(b)
 }
 
 /// The tile holding a cell (see [`TileCoord`]).

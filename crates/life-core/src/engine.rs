@@ -185,6 +185,12 @@ impl Universe {
         &self.changed
     }
 
+    /// The rows of tile `t`, bit `i` being column `i`; `None` if it has no live
+    /// cells.
+    pub fn tile(&self, t: TileCoord) -> Option<&[u64; SIZE]> {
+        self.tiles.get(&t)
+    }
+
     /// Appends the live cells of tile `t` to `out`, row by row.
     pub fn tile_cells(&self, t: TileCoord, out: &mut Vec<Cell>) {
         if let Some(tile) = self.tiles.get(&t) {
@@ -386,6 +392,18 @@ mod tests {
     fn sorted(mut cells: Vec<Cell>) -> Vec<Cell> {
         cells.sort_unstable();
         cells
+    }
+
+    #[test]
+    fn tile_gives_the_rows() {
+        let u = Universe::from_cells([(-1, -1), (64, 2)]);
+        let mut rows = [0u64; 64];
+        rows[63] = 1 << 63;
+        assert_eq!(u.tile((-1, -1)), Some(&rows));
+        let mut rows = [0u64; 64];
+        rows[2] = 1;
+        assert_eq!(u.tile((1, 0)), Some(&rows));
+        assert_eq!(u.tile((5, 5)), None);
     }
 
     #[test]
