@@ -6,7 +6,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use life_core::catalogue::{Catalogue, display_name};
-use life_core::classifier::{Census, Classifier, Counts, Object};
+use life_core::classifier::{Classifier, Counts, Object};
 use life_core::pattern::{Category, PatternKey, Periodic, from_key};
 use life_core::sim::{Outcome, Simulation};
 use life_core::{Cell, Rect};
@@ -66,7 +66,10 @@ pub struct RankRow {
     /// Whether the catalogue has the pattern.
     pub known: bool,
     pub category: Category,
-    pub count: u64,
+    /// How many exist now, evicted ships included.
+    pub current: u64,
+    /// How many were ever detected in the run, destroyed ones included.
+    pub total: u64,
 }
 
 /// The simulation as the answer to one [`ViewRequest`].
@@ -78,7 +81,7 @@ pub struct Frame {
     pub bounds: Option<Rect>,
     /// Evicted ships per type, by display name.
     pub evicted: Vec<(String, u64)>,
-    /// The census, evicted ships included, by count descending, then name.
+    /// Every pattern detected in the run, in the order of [`rank`].
     pub ranked: Vec<RankRow>,
     /// Display names of the objects whose boundary contains the cursor cell.
     pub hover: Vec<String>,
@@ -166,22 +169,30 @@ impl Worker {
     }
 }
 
-/// The pattern list: `census` with names, the most frequent first.
-pub fn rank(census: &Census, classifier: &Classifier, cat: &Catalogue) -> Vec<RankRow> {
-    let mut rows: Vec<RankRow> = census
+/// The pattern list: every pattern detected in the run, the ones most frequent
+/// now first, then the ones most frequent over the run, then by name.
+pub fn rank(classifier: &Classifier, cat: &Catalogue) -> Vec<RankRow> {
+    let census = classifier.census();
+    let mut rows: Vec<RankRow> = classifier
+        .detected()
         .iter()
-        .map(|(key, &count)| {
+        .map(|(key, &total)| {
             let pattern = pattern_of(classifier, key);
             RankRow {
                 key: key.clone(),
                 name: display_name(cat, &pattern),
                 known: cat.name_of(key).is_some(),
                 category: pattern.category(),
-                count,
+                current: census.get(key).copied().unwrap_or(0),
+                total,
             }
         })
         .collect();
-    rows.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    rows.sort_by(|a, b| {
+        (b.current, b.total)
+            .cmp(&(a.current, a.total))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     rows
 }
 
@@ -383,7 +394,7 @@ impl Runner {
             _ => Lists {
                 generation,
                 catalogue_len,
-                ranked: rank(&classifier.census(), classifier, catalogue),
+                ranked: rank(classifier, catalogue),
                 evicted: evicted_names(classifier, catalogue),
             },
         };
@@ -609,13 +620,53 @@ mod tests {
         let rows: Vec<_> = f
             .ranked
             .iter()
-            .map(|r| (r.name.as_str(), r.count, r.known, r.category))
+            .map(|r| (r.name.as_str(), r.current, r.known, r.category))
             .collect();
         assert_eq!(
             rows,
             [
                 ("block", 3, true, Category::Still),
                 ("blinker", 1, true, Category::Oscillator),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_destroyed_pattern_stays_in_the_list() {
+        // The block becomes half of a bi-block.
+        let mut cells = at(BLOCK, 0, 0);
+        cells.extend([(5, -1), (6, -2), (6, 0), (7, 0), (8, -1), (8, 0)]);
+        let f = finish(&spawn(&cells));
+        let rows: Vec<_> = f
+            .ranked
+            .iter()
+            .map(|r| (r.name.as_str(), r.current, r.total))
+            .collect();
+        assert_eq!(rows, [("bi-block", 1, 1), ("block", 0, 1)]);
+    }
+
+    #[test]
+    fn ranked_orders_by_current_then_total_then_name() {
+        let f = finish(&spawn(&at(R_PENTOMINO, 0, 0)));
+        let rows: Vec<_> = f
+            .ranked
+            .iter()
+            .map(|r| (r.name.as_str(), r.current, r.total))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("block", 8, 51),
+                ("glider", 6, 10),
+                ("blinker", 4, 75),
+                ("beehive", 4, 19),
+                ("boat", 1, 18),
+                ("loaf", 1, 12),
+                ("ship", 1, 1),
+                ("tub", 0, 2),
+                ("beacon", 0, 1),
+                ("pond", 0, 1),
+                ("toad", 0, 1),
             ]
         );
     }
@@ -639,7 +690,7 @@ mod tests {
         let f = finish(&spawn(&cells));
         assert_eq!(f.evicted, [("glider".to_string(), 1)]);
         let glider = f.ranked.iter().find(|r| r.name == "glider");
-        assert_eq!(glider.map(|r| r.count), Some(1));
+        assert_eq!(glider.map(|r| r.current), Some(1));
     }
 
     #[test]
@@ -647,13 +698,14 @@ mod tests {
         let key = PatternKey::from_rle(GLIDER).unwrap();
         let evicted = BTreeMap::from([(key.clone(), 2)]);
         let classifier = Classifier::with_evicted(ShapeCache::default(), EVICT_DELAY, evicted, 10);
-        let rows = rank(&classifier.census(), &classifier, &Catalogue::builtin());
+        let rows = rank(&classifier, &Catalogue::builtin());
         let expected = RankRow {
             key,
             name: "glider".to_string(),
             known: true,
             category: Category::Ship,
-            count: 2,
+            current: 2,
+            total: 2,
         };
         assert_eq!(rows, [expected]);
     }

@@ -168,6 +168,12 @@ early turns grey while the rest is still red.
 - A pattern's **boundary** is the bounding box of the union of all its phases;
   for a ship the box moves with it. Examples: block 2×2, pond 4×4, blinker
   3×3, glider moving 3×3, LWSS moving 5×4.
+- An individual pattern lasts from its recognition until it is destroyed: the
+  moment its own cells stop following its cycle, or an empty cell next to it
+  has 3 or more live neighbours, any of them belonging to something else. A
+  moving ship and an oscillator in place are each one pattern. A pattern that
+  appears again at the same place is a different one, even if its cells never
+  changed.
 
 ### Catalogue
 
@@ -286,8 +292,12 @@ Full screen by default.
   unless the user scrolls back **(call: this reading of the two statements)**.
 - Current cell counts for each category and the total.
 - Number of evicted ships.
-- All current patterns ranked by count, each with its name or, if unknown,
-  marked as unknown with its label. Evicted ships stay in this list.
+- All patterns detected in the run, each with two counts: **Current**, how many
+  exist now, evicted ships included; and **Total**, how many were ever
+  detected, destroyed ones included. A pattern counts in Total once it has
+  received its category. Ordered by Current, then Total, then name. Each has
+  its name or, if unknown, is marked as unknown with its label. Destroyed
+  patterns stay in the list with Current 0.
 
 ### After the simulation finishes
 

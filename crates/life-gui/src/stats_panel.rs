@@ -140,10 +140,21 @@ fn evicted_ships(ui: &mut egui::Ui, evicted: &[(String, u64)]) {
     }
 }
 
-/// The ranked patterns. Only the rows in sight are laid out.
+/// The columns of the pattern list, from the left of a row: where the two
+/// counts end and the name starts.
+const CURRENT_END: f32 = 52.0;
+const TOTAL_END: f32 = 104.0;
+const NAME_START: f32 = 126.0;
+
+/// The ranked patterns under their headings. Only the rows in sight are laid
+/// out.
 fn pattern_list(ui: &mut egui::Ui, rows: &[RankRow]) -> PanelEvent {
     let mut event = PanelEvent::None;
     let height = ui.spacing().interact_size.y;
+    let size = egui::vec2(ui.available_width(), height);
+    let (headings, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    text_ending_at(ui, headings, CURRENT_END, "Current".to_owned());
+    text_ending_at(ui, headings, TOTAL_END, "Total".to_owned());
     egui::ScrollArea::vertical()
         .id_salt("pattern list")
         .auto_shrink(false)
@@ -157,12 +168,19 @@ fn pattern_list(ui: &mut egui::Ui, rows: &[RankRow]) -> PanelEvent {
     event
 }
 
-/// Count, colour swatch and name, clickable as one; unknown names are italic.
-fn pattern_row(ui: &mut egui::Ui, row: &RankRow, height: f32) -> egui::Response {
-    /// Where the count ends and the name starts, from the left of the row.
-    const COUNT_END: f32 = 48.0;
-    const NAME_START: f32 = 70.0;
+/// Paints `text` in a row of the pattern list, ending at `end` from its left.
+fn text_ending_at(ui: &egui::Ui, row: egui::Rect, end: f32, text: String) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let ink = ui.visuals().text_color();
+    let galley = ui.painter().layout_no_wrap(text, font, ink);
+    let size = galley.size();
+    let at = egui::pos2(row.left() + end - size.x, row.center().y - size.y / 2.0);
+    ui.painter().galley(at, galley, ink);
+}
 
+/// Both counts, colour swatch and name, clickable as one; unknown names are
+/// italic.
+fn pattern_row(ui: &mut egui::Ui, row: &RankRow, height: f32) -> egui::Response {
     let size = egui::vec2(ui.available_width(), height);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &row.name));
@@ -170,31 +188,22 @@ fn pattern_row(ui: &mut egui::Ui, row: &RankRow, height: f32) -> egui::Response 
     if response.hovered() {
         painter.rect_filled(rect, 2.0, ui.visuals().widgets.hovered.weak_bg_fill);
     }
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let ink = ui.visuals().text_color();
-    let text = |text: String, italics| {
-        let format = egui::TextFormat {
-            font_id: font.clone(),
-            color: ink,
-            italics,
-            ..Default::default()
-        };
-        painter.layout_job(egui::text::LayoutJob::single_section(text, format))
-    };
-    let middle = |galley_height: f32| rect.center().y - galley_height / 2.0;
-
-    let count = text(row.count.to_string(), false);
-    let at = egui::pos2(
-        rect.left() + COUNT_END - count.size().x,
-        middle(count.size().y),
-    );
-    painter.galley(at, count, ink);
-    let centre = egui::pos2(rect.left() + COUNT_END + 11.0, rect.center().y);
+    text_ending_at(ui, rect, CURRENT_END, row.current.to_string());
+    text_ending_at(ui, rect, TOTAL_END, row.total.to_string());
+    let centre = egui::pos2(rect.left() + TOTAL_END + 11.0, rect.center().y);
     let swatch = egui::Rect::from_center_size(centre, SWATCH);
     painter.rect_filled(swatch, 0.0, color32(colour(Some(row.category))));
-    let name = text(row.name.clone(), !row.known);
-    let at = egui::pos2(rect.left() + NAME_START, middle(name.size().y));
-    painter.galley(at, name, ink);
+    let ink = ui.visuals().text_color();
+    let format = egui::TextFormat {
+        font_id: egui::TextStyle::Body.resolve(ui.style()),
+        color: ink,
+        italics: !row.known,
+        ..Default::default()
+    };
+    let name = egui::text::LayoutJob::single_section(row.name.clone(), format);
+    let name = painter.layout_job(name);
+    let top = rect.center().y - name.size().y / 2.0;
+    painter.galley(egui::pos2(rect.left() + NAME_START, top), name, ink);
     response
 }
 
@@ -214,13 +223,21 @@ mod tests {
     const WIDTH: f32 = 300.0;
     const HEIGHT: f32 = 700.0;
 
-    fn row(rle: &str, name: &str, known: bool, category: Category, count: u64) -> RankRow {
+    fn row(
+        rle: &str,
+        name: &str,
+        known: bool,
+        category: Category,
+        current: u64,
+        total: u64,
+    ) -> RankRow {
         RankRow {
             key: PatternKey::from_rle(rle).unwrap(),
             name: name.into(),
             known,
             category,
-            count,
+            current,
+            total,
         }
     }
 
@@ -239,8 +256,8 @@ mod tests {
             // In the order of the pattern keys, not of the names.
             evicted: vec![("lwss".into(), 2), ("glider".into(), 3)],
             ranked: vec![
-                row("2o$2o!", "block", true, Category::Still, 17),
-                row("3o!", "unknown osc-p2-3", false, Category::Oscillator, 4),
+                row("2o$2o!", "block", true, Category::Still, 17, 23),
+                row("3o!", "unknown osc-p2-3", false, Category::Oscillator, 4, 9),
             ],
             hover: Vec::new(),
             history_from: 0,
@@ -374,12 +391,13 @@ mod tests {
             "Evicted ships: 5",
             "3 \u{d7} glider",
             "2 \u{d7} lwss",
+            "Current",
             "block",
             "unknown osc-p2-3",
         ];
         let heights: Vec<f32> = order.iter().map(|t| painted.at(t).y).collect();
         assert!(heights.is_sorted(), "{:?}", painted.texts());
-        for number in ["40", "30", "5", "2", "77", "17", "4"] {
+        for number in ["40", "30", "5", "2", "77", "17", "4", "23", "9"] {
             assert!(painted.find(number).is_some(), "{number}");
         }
         assert_eq!(painted.find("Ended on the step limit"), None);
@@ -391,6 +409,53 @@ mod tests {
         let painted = Panel::new().settle(Some(&f), &history(10));
         assert!(!painted.find("block").unwrap().1);
         assert!(painted.find("unknown osc-p2-3").unwrap().1);
+    }
+
+    #[test]
+    fn both_counts_stand_under_their_headings() {
+        let f = frame();
+        let painted = Panel::new().settle(Some(&f), &history(10));
+        let headings = painted.at("Current").y;
+        // "Total" is also a line of the cell counts, further up.
+        let total = painted
+            .texts()
+            .into_iter()
+            .find(|t| t.0 == "Total" && (t.1.y - headings).abs() < 1.0)
+            .expect("a Total heading");
+        assert!(painted.at("Current").x < total.1.x);
+        for (current, all, name) in [("17", "23", "block"), ("4", "9", "unknown osc-p2-3")] {
+            let (current, all, name) = (painted.at(current), painted.at(all), painted.at(name));
+            assert!(headings < current.y);
+            assert_eq!(current.y, all.y);
+            assert!(current.x < total.1.x && total.1.x < all.x && all.x < name.x);
+        }
+    }
+
+    #[test]
+    fn large_counts_do_not_overlap() {
+        let mut f = frame();
+        f.ranked = vec![row(
+            "2o$2o!",
+            "block",
+            true,
+            Category::Still,
+            123_456,
+            654_321,
+        )];
+        let painted = Panel::new().settle(Some(&f), &history(10));
+        let rect = |text: &str| {
+            painted
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == text => Some(t.visual_bounding_rect()),
+                    _ => None,
+                })
+                .expect("painted")
+        };
+        assert!(rect("123456").left() >= 0.0);
+        assert!(rect("123456").right() < rect("654321").left());
+        assert!(rect("654321").right() < rect("block").left());
     }
 
     #[test]
@@ -438,7 +503,16 @@ mod tests {
     fn a_long_list_lays_out_only_what_shows() {
         let mut f = frame();
         f.ranked = (0..5000)
-            .map(|i| row("2o$2o!", &format!("pattern {i}"), true, Category::Still, 1))
+            .map(|i| {
+                row(
+                    "2o$2o!",
+                    &format!("pattern {i}"),
+                    true,
+                    Category::Still,
+                    1,
+                    1,
+                )
+            })
             .collect();
         let painted = Panel::new().settle(Some(&f), &history(10));
         let rows = painted

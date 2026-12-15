@@ -61,7 +61,7 @@ pub fn allowed(state: State, action: Action) -> bool {
 }
 
 /// Width of the statistics panel.
-const PANEL_WIDTH: f32 = 300.0;
+const PANEL_WIDTH: f32 = 356.0;
 
 /// How often an unanswered worker is checked for having died.
 const DEATH_CHECK: Duration = Duration::from_millis(200);
@@ -575,7 +575,7 @@ impl App {
             return;
         };
         let catalogue = read(&self.catalogue);
-        frame.ranked = rank(&sim.classifier.census(), &sim.classifier, &catalogue);
+        frame.ranked = rank(&sim.classifier, &catalogue);
         frame.evicted = evicted_names(&sim.classifier, &catalogue);
         self.hover.clear();
         self.hover_at = None;
@@ -1667,6 +1667,16 @@ mod tests {
 
     fn key(rle: &str) -> PatternKey {
         PatternKey::from_rle(rle).unwrap()
+    }
+
+    #[test]
+    fn a_destroyed_pattern_can_be_picked() {
+        // The block becomes half of a bi-block.
+        let mut cells = at("2o$2o!", 0, 0);
+        cells.extend([(5, -1), (6, -2), (6, 0), (7, 0), (8, -1), (8, 0)]);
+        let (ctx, mut app) = finish(app(), &cells);
+        click_text(&ctx, &mut app, "block");
+        assert_eq!(picked(&app), Some(&key("2o$2o!")));
     }
 
     /// A catalogue saved in a temporary directory, and an app using it.
