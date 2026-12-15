@@ -35,8 +35,11 @@ use crate::safety::{DIRECTIONS, is_safe, project};
 use crate::shape::{bbox, normalize, translate};
 use crate::{Cell, PERIOD_LIMIT, Rect, TileCoord, Universe};
 
-/// Loose cells are regrouped every tick while there are at most this many.
-const EVERY_TICK_LOOSE_LIMIT: u64 = 20_000;
+/// Loose cells are regrouped every tick while there are at most this many. It
+/// is high enough for a gradient soup of radius 500 from its first ticks: on
+/// the slower cadence still lifes are shown as loose for up to
+/// [`SLOW_REGROUP_EVERY`] ticks, and the history graph saws.
+const EVERY_TICK_LOOSE_LIMIT: u64 = 150_000;
 /// Otherwise they are regrouped on generations that are a multiple of this
 /// (16 in the plan; 64 keeps a huge soup's live overhead down, and equals
 /// [`LARGE_GROUP_EVERY`], so every slow regroup also tests the large groups).
@@ -1006,6 +1009,21 @@ mod tests {
             assert_eq!(large(&c), tested, "at {}", u.generation());
         }
         assert!(large_group_seen, "the test needs a large group to defer");
+    }
+
+    #[test]
+    fn a_block_formed_in_a_crowded_soup_is_still_at_once() {
+        // Three cells of a block, which the first step completes, far from a
+        // soup as crowded as a large one.
+        let pre_block = [(1000, 0), (1001, 0), (1000, 1)];
+        let mut cells = soup(300, 0.5, 7);
+        cells.extend(pre_block);
+        let (u, c) = run(cells, 2);
+        assert!(c.loose_count() > 20_000, "loose: {}", c.loose_count());
+        assert!(u.generation() % 64 != 0);
+        for x in at(BLOCK, 1000, 0) {
+            assert_eq!(c.category_at(x), Category::Still);
+        }
     }
 
     /// Like [`run`] with no ticks, but with eviction after `delay`.

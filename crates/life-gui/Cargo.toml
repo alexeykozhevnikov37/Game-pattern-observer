@@ -5,7 +5,9 @@ edition = "2024"
 
 [dependencies]
 eframe = "0.38.0"
+humantime = "2.4.0"
 life-core = { version = "0.1.0", path = "../life-core" }
+log = "0.4.35"
 rfd = "0.18.0"
 
 [dev-dependencies]

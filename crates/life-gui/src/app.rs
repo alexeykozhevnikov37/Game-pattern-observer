@@ -153,6 +153,7 @@ impl App {
                     Catalogue::default_path().display(),
                     describe_catalogue_error(&e)
                 );
+                log::error!("{message}");
                 (Catalogue::builtin(), Some(message))
             }
         };
@@ -443,7 +444,9 @@ impl App {
                             Ok(_) => self.rendered = None,
                             Err(e) => {
                                 let reason = describe_rle_error(e);
-                                self.error = Some(format!("Could not paste: {reason}"));
+                                let message = format!("Could not paste: {reason}");
+                                log::error!("{message}");
+                                self.error = Some(message);
                             }
                         }
                     }
@@ -610,13 +613,19 @@ impl App {
         self.loaded(&path.display().to_string(), text);
     }
 
+    /// Shows `message` and writes it to the log.
+    fn report(&mut self, message: String) {
+        log::error!("{message}");
+        self.error = Some(message);
+    }
+
     /// Opens the text of a soup file, or reports why it cannot be opened and
     /// leaves the current simulation as it is.
     fn loaded(&mut self, name: &str, text: Result<String, String>) {
         let soup = text.and_then(|t| read_soup(&t).map_err(describe_rle_error));
         match soup {
             Ok(soup) => self.set_editing(&soup.cells),
-            Err(reason) => self.error = Some(format!("Could not open {name}: {reason}")),
+            Err(reason) => self.report(format!("Could not open {name}: {reason}")),
         }
     }
 
@@ -709,7 +718,7 @@ impl App {
                 let cells = std::mem::take(&mut self.start_cells);
                 self.set_editing(&cells);
                 self.start_cells = cells;
-                self.error = Some(format!(
+                self.report(format!(
                     "The simulation failed: {reason}\n\nThe starting cells are back for editing."
                 ));
             }
