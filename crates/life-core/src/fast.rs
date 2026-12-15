@@ -6,8 +6,9 @@
 //! abandoned. A check starts at generation 0, when the population has
 //! repeated with lag 60 for 60 ticks (tested every 16 ticks, and not within
 //! 256 ticks of a failed check), and in any case 2,048 ticks after the last
-//! check ended. A check is abandoned once it has watched 128 ticks and loose
-//! cells remain; while there are none it keeps watching, since only ages
+//! check ended. A check is abandoned if loose cells remain once it has
+//! watched 128 ticks, or 256 if every area holding them repeats, so that a
+//! pattern of period 60 can still be found; while there are none it keeps watching, since only ages
 //! (confirmation, phase combinations, ship safety) are then missing.
 //!
 //! A check starts with no history, so it can only settle later than a live
@@ -35,8 +36,15 @@ const SIGNAL_EVERY: u64 = 16;
 const FAILED_BLOCK: u64 = 256;
 /// Ticks after the last check after which one starts anyway.
 const FALLBACK: u64 = 2_048;
-/// Ticks a check watches before it gives up on loose cells.
+/// Ticks a check watches before it gives up on loose cells, if they do not seem
+/// to be turning into patterns. By then a settled plane repeats everywhere.
 const CHECK_TICKS: u64 = 128;
+/// Ticks a check watches before it gives up on any loose cells. An unknown
+/// pattern is found after two periods, at most 120 ticks, which may begin only
+/// when its neighbours have been tracked for 60.
+const CHECK_LIMIT: u64 = 256;
+/// A run that ends this close to the step limit is run again live.
+const LIMIT_MARGIN: u64 = 512;
 
 /// What survives from one check to the next.
 struct Carry {
@@ -50,8 +58,10 @@ struct Carry {
 /// classifier attached only for checks. The outcome and census are the live
 /// run's; the generation may be later. A check notices settling later than a
 /// live run would, so a soup that settles shortly before [`STEP_LIMIT`] could
-/// look unsettled: every run that reaches the limit is therefore run again
-/// with `run_live`, whose result is returned. Returns the index, with
+/// look unsettled. A pattern already found in an earlier soup, on the other
+/// hand, is recognised sooner than in a live run. Every run that reaches the
+/// limit or ends shortly before it is therefore run again with `run_live` and
+/// the patterns of the catalogue only, and that result is returned. Returns the index, with
 /// the patterns found, for the next run.
 pub fn run_fast(cells: &[Cell], index: PatternIndex) -> (RunResult, PatternIndex) {
     run_fast_with_limit(cells, index, STEP_LIMIT)
@@ -65,8 +75,10 @@ pub fn run_fast_with_limit(
     limit: u64,
 ) -> (RunResult, PatternIndex) {
     let (result, index) = run_fast_checks_only(cells, index, limit);
-    if result.outcome == Outcome::StepLimit {
-        return run_live_with_limit(cells, index, limit);
+    let late = result.generation > limit.saturating_sub(LIMIT_MARGIN);
+    if late || result.outcome == Outcome::StepLimit {
+        let live = run_live_with_limit(cells, index.catalogue_only(), limit).0;
+        return (live, index);
     }
     (result, index)
 }
@@ -147,7 +159,10 @@ fn check(u: &mut Universe, carry: &mut Carry, limit: u64) -> Option<(Outcome, Ce
             break Some(Outcome::Settled);
         } else if u.generation() >= limit {
             break Some(Outcome::StepLimit);
-        } else if u.generation() - start >= CHECK_TICKS && c.loose_count() > 0 {
+        }
+        let watched = u.generation() - start;
+        let hopeless = watched >= CHECK_TICKS && !c.loose_repeats();
+        if c.loose_count() > 0 && (hopeless || watched >= CHECK_LIMIT) {
             break None;
         }
         u.step();
@@ -324,6 +339,35 @@ mod tests {
             a.generation,
             b.generation
         );
+    }
+
+    #[test]
+    fn a_check_finds_a_slow_unknown() {
+        // Periods 15 and 4 in one area repeat together every 60 ticks.
+        let catalogue = Catalogue::builtin();
+        let body = |name: &str| {
+            let entry = catalogue.entries().iter().find(|e| e.name == name);
+            entry.expect("in the catalogue").rle.clone()
+        };
+        let (slow, mold) = (body("pentadecathlon"), body("mold"));
+        let mut cells = at("2bo4bo2b$2ob4ob2o$2bo4bo!", 2, 2);
+        cells.extend(at(&mold, 5, 11));
+        let (r, _) = run_fast(&cells, PatternIndex::default());
+        assert_eq!(r.outcome, Outcome::Settled);
+        assert!(r.generation <= 256, "settled at {}", r.generation);
+        let key = |body: &str| PatternKey::from_rle(body).unwrap();
+        assert_eq!(r.census, Census::from([(key(&slow), 1), (key(&mold), 1)]));
+    }
+
+    #[test]
+    fn a_run_near_the_limit_is_run_live() {
+        // Otherwise what the index has found could decide whether a soup
+        // settles in time.
+        let cells = at(R_PENTOMINO, 0, 0);
+        let (a, b) = (live(&cells), fast(&cells));
+        assert!(b.generation > a.generation, "the test needs a late check");
+        let (r, _) = run_fast_with_limit(&cells, builtin(), b.generation + 100);
+        assert_same(&r, &a);
     }
 
     #[test]
