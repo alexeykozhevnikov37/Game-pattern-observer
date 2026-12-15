@@ -73,6 +73,23 @@ pub struct Periodic {
 }
 
 impl Periodic {
+    /// The pattern that goes through `phases`, one or more whole cycles with
+    /// every phase sorted, and is then moved by `(dx, dy)`. Its period is the
+    /// smallest one that fits.
+    pub fn from_phases(mut phases: Vec<Vec<Cell>>, dx: i32, dy: i32) -> Periodic {
+        if let Some(period) = (1..phases.len()).find(|&k| phases[k] == phases[0]) {
+            phases.truncate(period);
+        }
+        Periodic {
+            period: phases.len() as u32,
+            dx,
+            dy,
+            key: PatternKey::of_phases(&phases),
+            union_box: bbox(&phases.concat()).expect("a periodic pattern has live cells"),
+            phases,
+        }
+    }
+
     pub fn category(&self) -> Category {
         if self.period == 1 {
             Category::Still
@@ -161,16 +178,7 @@ pub fn solo(normalized: &[Cell]) -> Verdict {
                 replay.step();
                 phases.push(replay.cells());
             }
-            let key = PatternKey::of_phases(&phases);
-            let union_box = bbox(&phases.concat()).expect("a periodic pattern has live cells");
-            return Verdict::Periodic(Arc::new(Periodic {
-                period,
-                dx,
-                dy,
-                phases,
-                key,
-                union_box,
-            }));
+            return Verdict::Periodic(Arc::new(Periodic::from_phases(phases, dx, dy)));
         }
     }
     Verdict::Other
@@ -590,6 +598,22 @@ mod tests {
                 "{body:?} was accepted"
             );
         }
+    }
+
+    #[test]
+    fn from_phases_equals_solo_and_reduces() {
+        for body in [BLOCK, BLINKER, PENTADECATHLON, GLIDER] {
+            let p = periodic(body);
+            let q = Periodic::from_phases(p.phases.clone(), p.dx, p.dy);
+            assert_eq!(
+                (q.period, q.dx, q.dy, &q.key),
+                (p.period, p.dx, p.dy, &p.key)
+            );
+            assert_eq!(q.boundary_at(5), p.boundary_at(5));
+        }
+        let blinker = periodic(BLINKER);
+        let thrice = Periodic::from_phases([&blinker.phases[..]; 3].concat(), 0, 0);
+        assert_eq!((thrice.period, &thrice.key), (2, &blinker.key));
     }
 
     #[test]
