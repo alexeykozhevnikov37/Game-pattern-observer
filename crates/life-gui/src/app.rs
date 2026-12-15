@@ -7,7 +7,7 @@ use std::time::Duration;
 use eframe::egui;
 use life_core::catalogue::{Catalogue, CatalogueError, display_name};
 use life_core::index::PatternIndex;
-use life_core::pattern::{Category, PatternKey, Periodic};
+use life_core::pattern::{Category, PatternKey, Periodic, from_key};
 use life_core::rle::RleError;
 use life_core::sim::{EVICT_DELAY, Outcome, Simulation};
 use life_core::soup::generate;
@@ -56,8 +56,8 @@ pub fn allowed(state: State, action: Action) -> bool {
         Start | Draw | Select | EditCells => state == State::Editing,
         Pause => state == State::Running,
         Resume => state == State::Paused,
-        PanRightDrag => state != State::Editing,
-        NamePattern | Animate => state == State::Finished,
+        PanRightDrag | Animate => state != State::Editing,
+        NamePattern => state == State::Finished,
     }
 }
 
@@ -128,7 +128,7 @@ pub struct App {
     form_open: bool,
     form_error: Option<String>,
     error: Option<String>,
-    /// The window on a pattern of the finished run ...
+    /// The window on a pattern of the run ...
     pattern_dialog: Option<PatternDialog>,
     /// ... or the patterns under a click, one of which is to be chosen.
     chooser: Option<Vec<Arc<Periodic>>>,
@@ -480,15 +480,17 @@ impl App {
         }
     }
 
-    /// Opens the window on a pattern of the ranked list.
+    /// Opens the window on a pattern of the ranked list. Before the end of
+    /// the run it only shows the pattern: see [`App::pattern_window`].
     fn open_pattern(&mut self, key: PatternKey) {
-        if let Sim::Finished(sim) = &self.sim
-            && allowed(self.state, Action::NamePattern)
-        {
+        let pattern = match &self.sim {
+            Sim::Editing(_) => return,
+            // The worker has the classifier; the key is enough to show it.
+            Sim::Live(_) => from_key(&key),
             // The pattern may have been evicted from the plane.
-            let pattern = pattern_of(&sim.classifier, &key);
-            self.pick(pattern);
-        }
+            Sim::Finished(sim) => pattern_of(&sim.classifier, &key),
+        };
+        self.pick(pattern);
     }
 
     /// Opens the window on the pattern at `cell`, asking which one if the
@@ -524,7 +526,8 @@ impl App {
         };
         let catalogue = read(&self.catalogue);
         let title = display_name(&catalogue, &dialog.pattern);
-        let unnamed = dialog.can_name(&catalogue);
+        // A name is asked for only once the run has finished.
+        let unnamed = allowed(self.state, Action::NamePattern) && dialog.can_name(&catalogue);
         drop(catalogue);
         let animate = allowed(self.state, Action::Animate);
         let naming = self.naming_enabled;
@@ -816,7 +819,7 @@ mod tests {
             (EditCells, [true, false, false, false]),
             (PanRightDrag, [false, true, true, true]),
             (NamePattern, [false, false, false, true]),
-            (Animate, [false, false, false, true]),
+            (Animate, [false, true, true, true]),
         ];
         let mut cases = 0;
         for (action, row) in table {
@@ -1906,8 +1909,9 @@ mod tests {
         assert!(picked(&app).is_none() && app.chooser.is_none());
     }
 
-    #[test]
-    fn patterns_cannot_be_picked_before_the_end() {
+    /// A run paused once its galaxy has been recognised and listed, long
+    /// before its end.
+    fn paused_on_galaxy() -> (egui::Context, App) {
         let mut cells = at(GALAXY, 0, 0);
         // Keeps the run going long after the galaxy is recognised.
         cells.extend(at("b2o$2o$bo!", 60, 0));
@@ -1915,7 +1919,6 @@ mod tests {
         // It is found after two periods, which takes a while at one per second.
         app.speed = Speed::PerSecond(60);
         app.start(&ctx);
-        // Paused once the galaxy has been recognised and listed.
         run_until(&ctx, &mut app, |a| {
             a.frame.as_ref().is_some_and(|f| !f.ranked.is_empty())
         });
@@ -1923,16 +1926,54 @@ mod tests {
         assert_eq!(app.state, State::Paused, "it ran on to the end");
         run_until(&ctx, &mut app, |a| !a.awaiting_frame);
         run_frame(&ctx, &mut app);
-        let label = app.frame.as_ref().unwrap().ranked[0].name.clone();
-        click_text(&ctx, &mut app, &label);
+        (ctx, app)
+    }
+
+    #[test]
+    fn patterns_cannot_be_picked_on_the_canvas_before_the_end() {
+        let (ctx, mut app) = paused_on_galaxy();
         let on_galaxy = pos_of(&app, (0, 0));
         click(&ctx, &mut app, on_galaxy);
         assert_eq!(app.cursor, Some((0, 0)));
         assert!(picked(&app).is_none() && app.chooser.is_none());
-        // Nor by the calls behind those clicks.
-        app.open_pattern(key(GALAXY));
+        // Nor by the call behind that click.
         app.pick_at((0, 0));
         assert!(picked(&app).is_none() && app.chooser.is_none());
+    }
+
+    #[test]
+    fn a_listed_pattern_opens_its_window_without_naming_before_the_end() {
+        let (ctx, mut app) = paused_on_galaxy();
+        let label = app.frame.as_ref().unwrap().ranked[0].name.clone();
+        click_text(&ctx, &mut app, &label);
+        assert_eq!(picked(&app), Some(&key(GALAXY)));
+        assert!(shown(&ctx, &mut app, "Close"));
+        // The galaxy has no name, and none is asked for yet.
+        assert!(!shown(&ctx, &mut app, "Name"));
+        assert!(!shown(&ctx, &mut app, "Save"));
+        // Nor while it runs on.
+        app.pattern_dialog = None;
+        app.pause(false);
+        assert_eq!(app.state, State::Running);
+        app.open_pattern(key(GALAXY));
+        assert_eq!(picked(&app), Some(&key(GALAXY)));
+        assert!(!shown(&ctx, &mut app, "Name"));
+    }
+
+    #[test]
+    fn the_window_asks_for_a_name_once_the_run_ends() {
+        let (ctx, mut app) = paused_on_galaxy();
+        app.open_pattern(key(GALAXY));
+        app.speed = Speed::Instant;
+        let Sim::Live(worker) = &app.sim else {
+            panic!()
+        };
+        worker.send(Cmd::SetSpeed(Speed::Instant));
+        app.pause(false);
+        run_until(&ctx, &mut app, |a| a.state == State::Finished);
+        assert_eq!(picked(&app), Some(&key(GALAXY)));
+        run_frame(&ctx, &mut app);
+        assert!(shown(&ctx, &mut app, "Name"));
     }
 
     #[test]

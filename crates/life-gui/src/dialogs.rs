@@ -223,7 +223,7 @@ pub const NAMING_DISABLED: &str = "Names cannot be saved: the catalogue file cou
                                    so the built-in catalogue is in use. Repair the file and \
                                    restart.";
 
-/// The window on one pattern of a finished run.
+/// The window on one pattern of a run.
 pub struct PatternDialog {
     pub pattern: Arc<Periodic>,
     pub name_input: String,

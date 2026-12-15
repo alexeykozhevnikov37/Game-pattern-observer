@@ -309,6 +309,10 @@ apply while paused.
 - For any oscillator or ship, known or not, the user can watch a looping
   animation of its cycle.
 
+While the simulation is running or paused, a click on a pattern in the list
+opens the same window, with the animation but without the name field and Save.
+Patterns cannot be picked on the canvas until the simulation finishes.
+
 ## 10. Headless mode
 
 **Command line (call on exact flags):** template and its parameters, symmetry,
