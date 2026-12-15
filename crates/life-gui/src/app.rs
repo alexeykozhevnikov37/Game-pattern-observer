@@ -275,6 +275,12 @@ impl App {
             if let Some(f) = &self.frame {
                 ui.label(format!("Generation {}", f.generation));
             }
+            // The window is fullscreen, so it has no title bar to close it by.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Exit").clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
         });
         command
     }
@@ -1677,6 +1683,33 @@ mod tests {
         assert!(!shown(&ctx, &mut app, "Save"), "block has a name");
         click_text(&ctx, &mut app, "Close");
         assert!(picked(&app).is_none());
+    }
+
+    #[test]
+    fn the_exit_button_closes_the_window() {
+        let (ctx, mut app) = editing(&[]);
+        let texts = all_texts(&ctx, &mut app);
+        let (_, pos) = texts
+            .iter()
+            .find(|t| t.0 == "Exit")
+            .expect("no Exit button");
+        let pos = *pos + Vec2::new(3.0, 3.0);
+        run_frame_with(&ctx, &mut app, vec![egui::Event::PointerMoved(pos)]);
+        run_frame_with(&ctx, &mut app, vec![button(pos, Primary, true)]);
+        let input = RawInput {
+            screen_rect: Some(screen()),
+            events: vec![button(pos, Primary, false)],
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| app.show(ui));
+        let commands = output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .clone();
+        output.drop_without_applying_deltas();
+        assert!(
+            commands.contains(&egui::ViewportCommand::Close),
+            "{commands:?}"
+        );
     }
 
     #[test]
