@@ -4,8 +4,9 @@
 use std::ops::Range;
 
 use life_core::Universe;
+use life_core::catalogue::Catalogue;
 use life_core::classifier::Classifier;
-use life_core::pattern::ShapeCache;
+use life_core::index::PatternIndex;
 use life_core::sim::{Outcome, run_live};
 use life_core::soup::{SoupKind, SoupSpec, Symmetry, Template, generate};
 
@@ -22,15 +23,15 @@ fn compare(seeds: Range<u64>) {
         },
         symmetry: Symmetry::None,
     };
-    let mut cache = ShapeCache::default();
+    let mut index = PatternIndex::new(&Catalogue::builtin());
     let mut compared = 0;
     for seed in seeds {
         let cells = generate(&SoupSpec {
             kind: kind.clone(),
             seed,
         });
-        let (a, back) = run_live(&cells, cache);
-        cache = back;
+        let (a, back) = run_live(&cells, index);
+        index = back;
         if a.outcome == Outcome::StepLimit {
             continue;
         }
@@ -38,7 +39,7 @@ fn compare(seeds: Range<u64>) {
         while u.generation() < a.generation + 2000 {
             u.step();
         }
-        let mut c = Classifier::new(cache, u32::MAX);
+        let mut c = Classifier::new(index, u32::MAX);
         c.observe(&mut u);
         for _ in 0..130 {
             u.step();
@@ -46,7 +47,7 @@ fn compare(seeds: Range<u64>) {
         }
         assert!(c.settled(), "seed {seed}");
         assert_eq!(a.census, c.census(), "seed {seed}");
-        cache = c.into_cache();
+        index = c.into_index();
         compared += 1;
     }
     println!("{compared} soups compared in {:?}", start.elapsed());

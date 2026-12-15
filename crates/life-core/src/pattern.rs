@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::engine::next_row;
@@ -311,77 +310,6 @@ pub fn from_key(key: &PatternKey) -> Arc<Periodic> {
     }
 }
 
-/// Shapes a [`ShapeCache`] keeps by default: enough for every shape that
-/// recurs across soups, while a worker thread's memory stays bounded.
-pub const SHAPE_CACHE_LIMIT: usize = 1 << 16;
-
-/// Remembers the verdicts of recently seen normalised shapes, at most
-/// [`SHAPE_CACHE_LIMIT`] (or the limit given) at a time. A verdict depends only
-/// on the shape, so forgetting one changes nothing but the time to get it.
-///
-/// Shapes are kept in two generations: a new or reused shape goes into the
-/// recent one, and once that is full the older one is dropped and the recent
-/// one takes its place. Shapes that keep recurring therefore stay.
-pub struct ShapeCache {
-    recent: FxHashMap<Vec<Cell>, Verdict>,
-    older: FxHashMap<Vec<Cell>, Verdict>,
-    /// Shapes a generation holds before it becomes the older one.
-    generation_limit: usize,
-}
-
-impl Default for ShapeCache {
-    fn default() -> Self {
-        Self::with_limit(SHAPE_CACHE_LIMIT)
-    }
-}
-
-impl ShapeCache {
-    /// A cache holding at most `limit` shapes (at least 2).
-    pub fn with_limit(limit: usize) -> Self {
-        let limit = limit.max(2);
-        ShapeCache {
-            recent: FxHashMap::default(),
-            older: FxHashMap::default(),
-            generation_limit: limit / 2,
-        }
-    }
-
-    /// [`solo`] of the shape, run only if the shape is not remembered.
-    pub fn verdict(&mut self, normalized: &[Cell]) -> Verdict {
-        if let Some(verdict) = self.recent.get(normalized) {
-            return verdict.clone();
-        }
-        let (shape, verdict) = match self.older.remove_entry(normalized) {
-            Some(found) => found,
-            None => (normalized.to_vec(), solo(normalized)),
-        };
-        if self.recent.len() >= self.generation_limit {
-            self.older = std::mem::take(&mut self.recent);
-        }
-        self.recent.insert(shape, verdict.clone());
-        verdict
-    }
-
-    /// Number of shapes remembered.
-    pub fn len(&self) -> usize {
-        self.recent.len() + self.older.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Number of remembered shapes with more than `n` cells.
-    #[cfg(test)]
-    pub(crate) fn count_larger_than(&self, n: usize) -> usize {
-        self.recent
-            .keys()
-            .chain(self.older.keys())
-            .filter(|shape| shape.len() > n)
-            .count()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,69 +435,6 @@ mod tests {
                 assert_eq!(p.cells_at(age), u.cells(), "{body} at {age}");
                 u.step();
             }
-        }
-    }
-
-    #[test]
-    fn cache_returns_same_arc() {
-        let mut cache = ShapeCache::default();
-        assert!(cache.is_empty());
-        let glider = shape(GLIDER);
-        let (first, second) = (cache.verdict(&glider), cache.verdict(&glider));
-        match (first, second) {
-            (Verdict::Periodic(a), Verdict::Periodic(b)) => assert!(Arc::ptr_eq(&a, &b)),
-            _ => panic!("the glider is periodic"),
-        }
-        assert_eq!(cache.len(), 1);
-    }
-
-    fn same_verdict(a: &Verdict, b: &Verdict) -> bool {
-        match (a, b) {
-            (Verdict::Other, Verdict::Other) => true,
-            (Verdict::Periodic(a), Verdict::Periodic(b)) => {
-                (a.key == b.key)
-                    && (a.period, a.dx, a.dy) == (b.period, b.dx, b.dy)
-                    && a.phases == b.phases
-            }
-            _ => false,
-        }
-    }
-
-    #[test]
-    fn cache_stays_within_its_limit() {
-        let mut cache = ShapeCache::with_limit(8);
-        // Rows of 1 to 40 cells: dying, a blinker, and others.
-        let rows: Vec<Vec<Cell>> = (1..=40).map(|n| (0..n).map(|x| (x, 0)).collect()).collect();
-        for _ in 0..3 {
-            for row in &rows {
-                assert!(
-                    same_verdict(&cache.verdict(row), &solo(row)),
-                    "{} cells",
-                    row.len()
-                );
-                assert!(cache.len() <= 8, "{} shapes", cache.len());
-            }
-        }
-        assert!(matches!(cache.verdict(&rows[2]), Verdict::Periodic(_)));
-    }
-
-    #[test]
-    fn cache_keeps_a_recurring_shape() {
-        let mut cache = ShapeCache::with_limit(4);
-        let glider = shape(GLIDER);
-        let Verdict::Periodic(first) = cache.verdict(&glider) else {
-            panic!("the glider is periodic");
-        };
-        for n in 4..100 {
-            let row: Vec<Cell> = (0..n).map(|x| (x, 0)).collect();
-            cache.verdict(&row);
-            let Verdict::Periodic(again) = cache.verdict(&glider) else {
-                panic!("the glider is periodic");
-            };
-            assert!(
-                Arc::ptr_eq(&first, &again),
-                "tested again after a {n}-cell row"
-            );
         }
     }
 

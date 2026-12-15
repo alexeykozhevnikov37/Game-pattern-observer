@@ -16,7 +16,8 @@ use std::time::{Duration, Instant, SystemTime};
 use clap::{Parser, ValueEnum};
 use life_core::catalogue::{Catalogue, CatalogueError, display_name};
 use life_core::fast::run_fast_with_limit;
-use life_core::pattern::{Category, PatternKey, ShapeCache, from_key};
+use life_core::index::PatternIndex;
+use life_core::pattern::{Category, PatternKey, from_key};
 use life_core::rng::derive_seed;
 use life_core::sim::{Outcome, RunResult};
 use life_core::soup::{SoupKind, SoupSpec, Symmetry, Template, generate, validate};
@@ -34,7 +35,7 @@ const MAX_THREADS: usize = 1024;
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(60);
 
 /// Runs one soup: [`run_fast_with_limit`], or a stand-in in tests.
-type RunSoup = fn(&[Cell], ShapeCache, u64) -> (RunResult, ShapeCache);
+type RunSoup = fn(&[Cell], PatternIndex, u64) -> (RunResult, PatternIndex);
 
 /// Run many soups and collect statistics of the patterns they leave.
 #[derive(Parser)]
@@ -108,6 +109,8 @@ struct Job<'a> {
     /// two saves of the statistics file.
     checkpoint_every: Duration,
     run: RunSoup,
+    /// The patterns of the catalogue, which every worker starts from.
+    index: PatternIndex,
     /// The index of the next soup to run.
     next: AtomicU64,
     /// Set if an unsettled soup could not be saved.
@@ -218,6 +221,7 @@ fn run(args: &Args) -> Result<ExitCode, String> {
         out,
         checkpoint_every: CHECKPOINT_EVERY,
         run: run_fast_with_limit,
+        index: PatternIndex::new(&catalogue),
         next: AtomicU64::new(0),
         save_failed: AtomicBool::new(false),
         soup_failed: AtomicBool::new(false),
@@ -379,8 +383,9 @@ fn run_soups(job: &Job, threads: usize, unsaved: &mut Unsaved) -> StatsFile {
 /// at most once per `checkpoint_every` and at the end.
 fn work(job: &Job, hand_over: &Sender<StatsFile>) {
     let mut stats = StatsFile::new(&job.kind);
-    // Verdicts depend only on the shape, so the cache serves every soup.
-    let mut cache = ShapeCache::default();
+    // Patterns found in one soup are recognised sooner in the next; no census
+    // depends on them.
+    let mut known = job.index.clone();
     let mut handed_at = Instant::now();
     loop {
         let index = job.next.fetch_add(1, Ordering::Relaxed);
@@ -391,14 +396,15 @@ fn work(job: &Job, hand_over: &Sender<StatsFile>) {
             kind: job.kind.clone(),
             seed: derive_seed(job.base_seed, index),
         };
-        let taken = mem::take(&mut cache);
+        let taken = mem::take(&mut known);
         let ran = catch_unwind(AssertUnwindSafe(|| {
             let cells = generate(&spec);
             let (result, back) = (job.run)(&cells, taken, job.step_limit);
             (cells, result, back)
         }));
         let Ok((cells, result, back)) = ran else {
-            // The cache went with the panic; the default one is empty.
+            // The index went with the panic.
+            known = job.index.clone();
             eprintln!(
                 "error: soup with seed {:#018x} failed and is not counted",
                 spec.seed
@@ -406,7 +412,7 @@ fn work(job: &Job, hand_over: &Sender<StatsFile>) {
             job.soup_failed.store(true, Ordering::Relaxed);
             continue;
         };
-        cache = back;
+        known = back;
         stats.add(&result);
         if result.outcome == Outcome::StepLimit
             && let Err(e) = write_unsettled(job.out, &spec, &cells)
@@ -533,6 +539,7 @@ mod tests {
             out,
             checkpoint_every: Duration::ZERO,
             run,
+            index: PatternIndex::new(&Catalogue::builtin()),
             next: AtomicU64::new(0),
             save_failed: AtomicBool::new(false),
             soup_failed: AtomicBool::new(false),
@@ -577,14 +584,14 @@ mod tests {
     fn a_panicking_soup_loses_only_itself() {
         fn panics_on_third_call(
             cells: &[Cell],
-            cache: ShapeCache,
+            index: PatternIndex,
             limit: u64,
-        ) -> (RunResult, ShapeCache) {
+        ) -> (RunResult, PatternIndex) {
             static CALLS: AtomicU64 = AtomicU64::new(0);
             if CALLS.fetch_add(1, Ordering::Relaxed) == 2 {
                 panic!("a soup that fails on purpose");
             }
-            run_fast_with_limit(cells, cache, limit)
+            run_fast_with_limit(cells, index, limit)
         }
         let dir = tempfile::tempdir().expect("a temporary directory");
         let job = job(dir.path(), 10, panics_on_third_call);

@@ -23,8 +23,9 @@
 
 use std::time::{Duration, Instant};
 
+use life_core::catalogue::Catalogue;
 use life_core::fast::{run_fast, run_fast_checks_only};
-use life_core::pattern::ShapeCache;
+use life_core::index::PatternIndex;
 use life_core::sim::{EVICT_DELAY, Simulation};
 use life_core::soup::{SoupKind, SoupSpec, Symmetry, Template, generate};
 use life_core::{Cell, Universe};
@@ -44,16 +45,16 @@ fn soup(m: u32, n: u32, seed: u64) -> Vec<Cell> {
 fn tiny_soups_throughput() {
     const SOUPS: u64 = 20_000;
     let soups: Vec<Vec<Cell>> = (0..SOUPS).map(|seed| soup(16, 16, seed)).collect();
-    let mut cache = ShapeCache::default();
+    let mut index = PatternIndex::new(&Catalogue::builtin());
     let start = Instant::now();
     for cells in &soups {
-        cache = run_fast(cells, cache).1;
+        index = run_fast(cells, index).1;
     }
     let elapsed = start.elapsed();
     let rate = SOUPS as f64 / elapsed.as_secs_f64();
     println!(
-        "{SOUPS} soups 16x16 in {elapsed:?}: {rate:.0} soups/s, {} shapes cached",
-        cache.len()
+        "{SOUPS} soups 16x16 in {elapsed:?}: {rate:.0} soups/s, {} patterns found",
+        index.found_count()
     );
     assert!(rate >= 2_000.0, "{rate:.0} soups/s, budget 2,000");
 }
@@ -64,7 +65,11 @@ fn huge_soup_fast() {
     const GENERATIONS: u64 = 2_000;
     let cells = soup(2000, 2000, 1);
     let start = Instant::now();
-    let (r, _) = run_fast_checks_only(&cells, ShapeCache::default(), GENERATIONS);
+    let (r, _) = run_fast_checks_only(
+        &cells,
+        PatternIndex::new(&Catalogue::builtin()),
+        GENERATIONS,
+    );
     let elapsed = start.elapsed();
     println!(
         "2000x2000 soup, run_fast to generation {}: {elapsed:?}",
@@ -88,7 +93,11 @@ fn huge_soup_live_overhead() {
     let bare = start.elapsed();
 
     let start = Instant::now();
-    let mut sim = Simulation::new(&cells, ShapeCache::default(), EVICT_DELAY);
+    let mut sim = Simulation::new(
+        &cells,
+        PatternIndex::new(&Catalogue::builtin()),
+        EVICT_DELAY,
+    );
     while sim.universe.generation() < GENERATIONS {
         assert!(sim.step().is_none(), "the huge soup settled early");
     }

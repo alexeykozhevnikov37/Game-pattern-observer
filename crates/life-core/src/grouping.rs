@@ -88,10 +88,18 @@ pub fn links(seeds: &[Cell], alive: &dyn Fn(Cell) -> bool, link: &mut dyn FnMut(
     }
 }
 
+/// Why [`cycle_component`] found no pattern.
+#[derive(Debug)]
+pub struct Unfinished {
+    /// The first cell needed that is not known.
+    pub unknown: Cell,
+    /// Cells of the pattern in phase 0, as far as the search got.
+    pub first_phase: Vec<Cell>,
+}
+
 /// The pattern holding the live cell `start.1` in phase `start.0`, as its sorted cells in each of
 /// the `len` phases. `alive(k, c)` is the plane in phase `k`, `None` where it is not known; the
-/// first such cell the search needs is returned as the error. Phase 0 moved by `shift` follows
-/// phase `len - 1`.
+/// search ends at the first such cell. Phase 0 moved by `shift` follows phase `len - 1`.
 ///
 /// Cells belong together if [`links`] joins them in some phase, or if one lives on in, or gives
 /// birth to, the other. The pattern so found touches nothing else in any phase.
@@ -100,7 +108,7 @@ pub fn cycle_component(
     len: usize,
     shift: Cell,
     alive: &dyn Fn(usize, Cell) -> Option<bool>,
-) -> Result<Vec<Vec<Cell>>, Cell> {
+) -> Result<Vec<Vec<Cell>>, Unfinished> {
     let unknown = std::cell::Cell::new(None);
     let known = |k: usize, c: Cell| {
         alive(k, c).unwrap_or_else(|| {
@@ -141,8 +149,11 @@ pub fn cycle_component(
                 }
             }
         }
-        if let Some(c) = unknown.get() {
-            return Err(c);
+        if let Some(unknown) = unknown.get() {
+            return Err(Unfinished {
+                unknown,
+                first_phase: std::mem::take(&mut phases[0]),
+            });
         }
     }
     for phase in &mut phases {
@@ -279,7 +290,8 @@ mod tests {
         let block = cells("2o$2o!");
         let alive = |_, c: Cell| (c.0 < 2).then(|| block.contains(&c));
         let unknown = cycle_component((0, (0, 0)), 1, (0, 0), &alive).unwrap_err();
-        assert_eq!(unknown.0, 2);
+        assert_eq!(unknown.unknown.0, 2);
+        assert!(unknown.first_phase.contains(&(0, 0)));
     }
 
     #[test]

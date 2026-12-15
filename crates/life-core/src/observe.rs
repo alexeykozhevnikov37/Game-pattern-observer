@@ -1,7 +1,7 @@
 //! Finding unknown patterns by watching the plane repeat.
 //!
 //! The plane is divided into areas of 16×16 cells. Every tick each area with
-//! unrecognised cells stores a fingerprint of its live cells, and counts for
+//! cells that may be part of an unknown pattern stores a fingerprint of its live cells, and counts for
 //! every *lag* up to [`PERIOD_LIMIT`] for how many ticks in a row its
 //! fingerprint has equalled the one that many ticks before. While some lag
 //! holds, the area *repeats* and its actual cells are recorded too.
@@ -40,10 +40,10 @@ struct Area {
     lag: usize,
     /// The cells of the last ticks, the newest last, while the area repeats.
     records: VecDeque<AreaBits>,
-    /// The last tick with unrecognised cells.
-    last_loose: u64,
-    /// The last tick at which a pattern was looked for in full.
-    last_try: Option<u64>,
+    /// The last tick with live cells that count.
+    last_live: u64,
+    /// No pattern is looked for before this tick.
+    next_try: u64,
 }
 
 impl Area {
@@ -54,8 +54,8 @@ impl Area {
             streaks: [0; LIMIT],
             lag: 0,
             records: VecDeque::new(),
-            last_loose: 0,
-            last_try: None,
+            last_live: 0,
+            next_try: 0,
         }
     }
 
@@ -65,7 +65,7 @@ impl Area {
         self.streaks = [0; LIMIT];
         self.lag = 0;
         self.records.clear();
-        self.last_try = None;
+        self.next_try = 0;
     }
 
     /// Takes in the cells of tick `now`.
@@ -109,20 +109,15 @@ impl Area {
         self.records.get(newest.checked_sub(ago)?)
     }
 
-    /// True if a whole period of `p` ticks is recorded and came back to where
-    /// it began.
-    fn came_back(&self, p: usize) -> bool {
-        self.record(p)
-            .is_some_and(|then| Some(then) == self.record(0))
+    /// Whether a whole period of `p` ticks is recorded and came back to where it
+    /// began. If not, the ticks after which it may have.
+    fn came_back(&self, p: usize) -> Result<(), u64> {
+        match self.record(p) {
+            Some(then) if Some(then) == self.record(0) => Ok(()),
+            Some(_) => Err(p as u64),
+            None => Err((p + 1 - self.records.len()) as u64),
+        }
     }
-}
-
-/// Why no pattern was cut out around a cell.
-enum Wait {
-    /// Too little is recorded yet.
-    Records,
-    /// It reaches into an area that does not repeat, or takes too long.
-    Neighbour,
 }
 
 /// Watches the areas with unrecognised cells, tick by tick.
@@ -134,12 +129,12 @@ pub struct Observer {
 }
 
 impl Observer {
-    /// Call once per tick. `loose` has every area with unrecognised cells now,
-    /// with those cells, and, possibly without any, every area where a pattern
-    /// was destroyed this tick. `cells` gives all live cells of an area except
-    /// those of patterns tracked for [`PERIOD_LIMIT`] ticks. Returns the
-    /// patterns found, each as its sorted cells on the plane now and in every
-    /// tick to come until it is back.
+    /// Call once per tick. `cells` gives all live cells of an area except those
+    /// of patterns tracked for [`PERIOD_LIMIT`] ticks; `loose` has every area
+    /// where there are any, with the unrecognised ones among them. Where cells
+    /// come or go otherwise than by the rule, call [`Self::forget`] first.
+    /// Returns the patterns found, each as its sorted cells on the plane now
+    /// and in every tick to come until it is back.
     pub fn observe(
         &mut self,
         loose: &BTreeMap<AreaCoord, AreaBits>,
@@ -148,10 +143,10 @@ impl Observer {
         self.now += 1;
         let now = self.now;
         for &a in loose.keys() {
-            self.areas.entry(a).or_insert_with(Area::new).last_loose = now;
+            self.areas.entry(a).or_insert_with(Area::new).last_live = now;
         }
         self.areas
-            .retain(|_, area| now - area.last_loose < LIMIT as u64);
+            .retain(|_, area| now - area.last_live < LIMIT as u64);
         // Each area is updated by itself, so the order does not matter.
         for (&a, area) in &mut self.areas {
             area.push(now, &cells(a));
@@ -160,6 +155,8 @@ impl Observer {
         self.all_repeat = true;
         let mut found = Vec::new();
         let mut taken: FxHashSet<Cell> = FxHashSet::default();
+        // Cells now of patterns that have to wait.
+        let mut waiting: FxHashSet<Cell> = FxHashSet::default();
         for (&a, bits) in loose {
             if *bits == [0; 16] {
                 continue;
@@ -169,33 +166,31 @@ impl Observer {
                 self.all_repeat = false;
                 continue;
             }
-            let recent = |t| now - t < area.lag as u64;
-            if !area.came_back(area.lag) || area.last_try.is_some_and(recent) {
+            if now < area.next_try {
                 continue;
             }
-            let mut tried = true;
+            let mut wait = None;
             for c in cells_of(a, bits) {
                 if taken.contains(&c) {
                     continue;
                 }
-                match self.cut_out(c) {
+                match self.cut_out(c, &mut waiting) {
                     Ok(phases) => {
                         taken.extend(&phases[0]);
                         found.push(phases);
                     }
-                    Err(Wait::Records) => tried = false,
-                    Err(Wait::Neighbour) => {}
+                    Err(ticks) => wait = Some(wait.map_or(ticks, |w| ticks.min(w))),
                 }
             }
-            if tried {
-                self.areas.get_mut(&a).expect("being watched").last_try = Some(now);
+            if let Some(ticks) = wait {
+                self.areas.get_mut(&a).expect("being watched").next_try = now + ticks;
             }
         }
         found
     }
 
-    /// Starts the history of an area again: patterns have left or joined the
-    /// cells that `observe` is given for it.
+    /// Starts the history of an area again: a pattern has left or joined the
+    /// cells that `observe` is given for it, or was taken off the plane.
     pub fn forget(&mut self, area: AreaCoord) {
         if let Some(area) = self.areas.get_mut(&area) {
             area.reset();
@@ -208,38 +203,58 @@ impl Observer {
         self.all_repeat
     }
 
-    /// The pattern around the live cell `c`, whose area repeats.
-    fn cut_out(&self, c: Cell) -> Result<Vec<Vec<Cell>>, Wait> {
-        let start = area_of(c);
-        let mut region: Vec<(AreaCoord, &Area)> = vec![(start, &self.areas[&start])];
-        let mut period = region[0].1.lag;
+    /// The pattern around the live cell `c`, whose area repeats. If there is
+    /// none yet, the ticks after which to look again; the cells then met join
+    /// `waiting`, so that the search is not repeated from each of them.
+    fn cut_out(&self, c: Cell, waiting: &mut FxHashSet<Cell>) -> Result<Vec<Vec<Cell>>, u64> {
+        let start = &self.areas[&area_of(c)];
+        let lag = start.lag as u64;
+        let mut period = start.lag;
         loop {
-            if !region.iter().all(|(_, area)| area.came_back(period)) {
-                return Err(Wait::Records);
-            }
+            start.came_back(period)?;
+            // The area asked for last: most questions are about the same one.
+            let last = std::cell::Cell::new((area_of(c), Some(start)));
             let alive = |phase: usize, c: Cell| {
-                let a = area_of(c);
-                if let Some((_, area)) = region.iter().find(|r| r.0 == a) {
-                    let ago = if phase == 0 { 0 } else { period - phase };
-                    return area.record(ago).map(|bits| bit(bits, c));
+                if phase == 0 && waiting.contains(&c) {
+                    return None;
                 }
-                // What lives in an area that is not watched belongs to
+                let a = area_of(c);
+                if last.get().0 != a {
+                    last.set((a, self.areas.get(&a)));
+                }
+                // An area that is not watched has had no cells but those of
                 // patterns that have long stood by themselves.
-                (!self.areas.contains_key(&a)).then_some(false)
+                let Some(area) = last.get().1 else {
+                    return Some(false);
+                };
+                if area.lag == 0 || !period.is_multiple_of(area.lag) {
+                    return None;
+                }
+                let ago = if phase == 0 { 0 } else { period - phase };
+                if area.record(period) != area.record(0) {
+                    return None;
+                }
+                area.record(ago).map(|bits| bit(bits, c))
             };
-            let reached = match cycle_component((0, c), period, (0, 0), &alive) {
+            let unfinished = match cycle_component((0, c), period, (0, 0), &alive) {
                 Ok(phases) => return Ok(phases),
-                Err(unknown) => area_of(unknown),
+                Err(unfinished) => unfinished,
             };
-            let area = &self.areas[&reached];
-            if area.lag == 0 {
-                return Err(Wait::Neighbour);
-            }
-            period = lcm(period as u32, area.lag as u32) as usize;
-            if period > LIMIT {
-                return Err(Wait::Neighbour);
-            }
-            region.push((reached, area));
+            let reached = self.areas.get(&area_of(unfinished.unknown));
+            let longer = reached.map_or(0, |area| lcm(period as u32, area.lag.max(1) as u32));
+            let wait = match reached {
+                Some(area) if area.lag > 0 && longer <= LIMIT as u64 => {
+                    if longer > period as u64 {
+                        period = longer as usize;
+                        continue;
+                    }
+                    // Its records are too short, or it met a waiting pattern.
+                    area.came_back(period).err().unwrap_or(lag)
+                }
+                _ => lag,
+            };
+            waiting.extend(unfinished.first_phase);
+            return Err(wait);
         }
     }
 }

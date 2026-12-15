@@ -1,65 +1,52 @@
-//! Live classification (spec §6, plan decisions 4 and 5).
+//! Live classification (spec §6 and the mask index design of 2026-12-16).
 //!
 //! Live cells are either owned by a *tracked object* or *loose*. A tracked
-//! object is a group whose shape passed the solo test: its future is known, so
-//! every tick it is only checked against the prediction (its cells alive, the
-//! ring of cells around them dead) and against the independence rule (no dead
-//! cell next to it with 3+ live neighbours reaches anything else). While that
-//! holds its cells are never regrouped, which keeps a pulsar one pattern in
-//! every phase. When it fails the object dissolves into loose cells.
+//! object is a pattern whose future is known, so every tick it is only checked
+//! with the [`crate::index::Mask`] of its next phase: its cells alive, the empty
+//! cells next to it dead and not influenced enough by anything else. When that
+//! fails the object is destroyed and its cells are loose.
 //!
-//! Loose cells are the "other" cells. They live in *dirty* tiles: every live
-//! cell is owned or lies in a dirty tile. Regrouping unions the loose cells
-//! with [`links`]; a link that reaches an object's cell dissolves that object
-//! into the group. Each group's shape is looked up in the [`ShapeCache`]; a
-//! periodic one becomes a new object, anything else stays loose.
+//! Loose cells are the "other" cells. They become objects in two ways:
+//!
+//! - A known pattern is matched by its mask ([`PatternIndex`]). Its colour
+//!   comes once it has held for one full period.
+//! - An unknown one is found when the plane itself repeats ([`Observer`]). It
+//!   has then lived for a full period, so it is confirmed at once, and it joins
+//!   the index.
+//!
+//! An object tracked for [`PERIOD_LIMIT`] ticks is left out of what the
+//! observer sees. Leaving it out earlier could hide an unknown oscillator that
+//! looks like known patterns in some of its phases.
 //!
 //! A confirmed ship that stays safe ([`crate::safety`]) for the eviction delay
-//! is removed from the universe and only counted from then on. It owned all of
-//! the cells removed, so the rule above still holds.
+//! is removed from the universe and only counted from then on.
 //!
 //! Work per tick: objects that are not still lifes are checked every tick;
-//! still lifes only when a tile around them changed; loose cells are regrouped
-//! on the cadence of decision 5. Every container that is iterated is ordered,
-//! so the result does not depend on hash order.
+//! still lifes only when a tile around them changed. Every cell the observer sees
+//! lies in a *dirty* tile. Masks are tried only in and next to tiles that changed. Every
+//! container that is iterated is ordered, so the result does not depend on hash
+//! order.
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::grouping::links;
-use crate::observe::lcm;
-use crate::pattern::{Category, PatternKey, Periodic, ShapeCache, Verdict};
+use crate::index::{Known, PatternIndex};
+use crate::observe::{AreaBits, AreaCoord, Observer, area_of, lcm};
+use crate::pattern::{Category, PatternKey, Periodic};
 use crate::safety::{DIRECTIONS, is_safe, project};
-use crate::shape::{bbox, normalize, translate};
+use crate::shape::{bbox, translate};
 use crate::{Cell, PERIOD_LIMIT, Rect, TileCoord, Universe};
 
-/// Loose cells are regrouped every tick while there are at most this many. It
-/// is high enough for a gradient soup of radius 500 from its first ticks: on
-/// the slower cadence still lifes are shown as loose for up to
-/// [`SLOW_REGROUP_EVERY`] ticks, and the history graph saws.
-const EVERY_TICK_LOOSE_LIMIT: u64 = 150_000;
-/// Otherwise they are regrouped on generations that are a multiple of this
-/// (16 in the plan; 64 keeps a huge soup's live overhead down, and equals
-/// [`LARGE_GROUP_EVERY`], so every slow regroup also tests the large groups).
-const SLOW_REGROUP_EVERY: u64 = 64;
-/// Groups with more cells than this are solo-tested only on generations that
-/// are a multiple of [`LARGE_GROUP_EVERY`].
-const LARGE_GROUP: usize = 256;
-const LARGE_GROUP_EVERY: u64 = 64;
+/// The rows of a tile, as in [`Universe::tile`].
+type Rows = [u64; 64];
 
-const NEIGHBOURS: [Cell; 8] = [
-    (-1, -1),
-    (0, -1),
-    (1, -1),
-    (-1, 0),
-    (1, 0),
-    (-1, 1),
-    (0, 1),
-    (1, 1),
-];
+const EMPTY: Rows = [0; 64];
+
+/// Ticks an object is tracked before the observer no longer sees it.
+const SETTLED_AFTER: u64 = PERIOD_LIMIT as u64;
 
 /// Live cells by category.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -88,14 +75,23 @@ impl Counts {
 /// Number of patterns of each kind.
 pub type Census = BTreeMap<PatternKey, u64>;
 
-/// A tracked object: a group whose solo prediction has held since it was found.
+/// A tracked object: a pattern that has gone through its phases since it was
+/// matched or found.
 pub struct Object {
     pub id: u64,
     pub pattern: Arc<Periodic>,
     /// Where the pattern's own coordinates (`phases[0]`) sit on the plane.
     pub anchor: Cell,
-    /// Ticks since the object was found.
+    /// Ticks the pattern is known to have lived: since it was matched, or, if
+    /// it was found by observation, since the observed period began.
     pub age: u64,
+    known: Arc<Known>,
+    /// The phase it was in at age 0.
+    phase: u32,
+    /// Ticks since the object was made.
+    tracked: u64,
+    /// Whether it is in `Classifier::detected` yet.
+    counted: bool,
     /// For a safe ship, the `observe` calls since it was first found safe.
     safe_for: Option<u32>,
 }
@@ -115,14 +111,30 @@ impl Object {
         }
     }
 
+    /// Ticks since the pattern was in `phases[0]`, at `anchor`.
+    fn time(&self) -> u64 {
+        u64::from(self.phase) + self.age
+    }
+
     /// The object's cells now, sorted.
     pub fn cells(&self) -> Vec<Cell> {
-        translate(&self.pattern.cells_at(self.age), self.anchor)
+        translate(&self.pattern.cells_at(self.time()), self.anchor)
+    }
+
+    /// True if the pattern stands on the plane as predicted for now.
+    fn stands(&self, u: &Universe, alive: &dyn Fn(Cell) -> bool) -> bool {
+        let period = u64::from(self.pattern.period);
+        let laps = (self.time() / period) as i32;
+        let at = (
+            self.anchor.0 + laps * self.pattern.dx,
+            self.anchor.1 + laps * self.pattern.dy,
+        );
+        self.known.masks[(self.time() % period) as usize].fits_in(at, u, alive)
     }
 
     /// The object's boundary now (decision 7).
     pub fn boundary(&self) -> Rect {
-        let b = self.pattern.boundary_at(self.age);
+        let b = self.pattern.boundary_at(self.time());
         let (x, y) = self.anchor;
         Rect {
             x0: b.x0 + x,
@@ -133,12 +145,26 @@ impl Object {
     }
 
     fn population(&self) -> u64 {
-        let phase = self.age % u64::from(self.pattern.period);
+        let phase = self.time() % u64::from(self.pattern.period);
         self.pattern.phases[phase as usize].len() as u64
     }
 
     fn is_confirmed_ship(&self) -> bool {
         self.category() == Category::Ship
+    }
+
+    /// True once the observer no longer sees the object.
+    fn is_settled(&self) -> bool {
+        self.tracked >= SETTLED_AFTER
+    }
+
+    /// Every area the boundary overlaps.
+    fn areas(&self) -> Vec<AreaCoord> {
+        let b = self.boundary();
+        let (a0, a1) = (area_of((b.x0, b.y0)), area_of((b.x1, b.y1)));
+        (a0.1..=a1.1)
+            .flat_map(|y| (a0.0..=a1.0).map(move |x| (x, y)))
+            .collect()
     }
 
     fn is_still(&self) -> bool {
@@ -155,17 +181,53 @@ impl Object {
     }
 }
 
+/// A set of cells, as rows of bits by tile. Only looked up, never iterated.
+#[derive(Default)]
+struct CellSet(FxHashMap<TileCoord, Rows>);
+
+impl CellSet {
+    fn insert(&mut self, c: Cell) {
+        self.0.entry(tile_of(c)).or_insert(EMPTY)[(c.1 & 63) as usize] |= 1 << (c.0 & 63);
+    }
+
+    fn remove(&mut self, c: Cell) {
+        if let Some(rows) = self.0.get_mut(&tile_of(c)) {
+            rows[(c.1 & 63) as usize] &= !(1 << (c.0 & 63));
+        }
+    }
+
+    /// The rows of `t` in `u` without the cells of this set.
+    fn left_in(&self, u: &Universe, t: TileCoord) -> Rows {
+        let mut rows = u.tile(t).copied().unwrap_or(EMPTY);
+        if let Some(mine) = self.0.get(&t) {
+            for (row, mine) in rows.iter_mut().zip(mine) {
+                *row &= !mine;
+            }
+        }
+        rows
+    }
+}
+
 /// Classifies the live cells of one run, tick by tick.
 pub struct Classifier {
     /// Tracked objects by id; ids grow in creation order.
     objects: BTreeMap<u64, Object>,
     /// Cell → id of the object owning it. Only looked up, never iterated.
     owner: FxHashMap<Cell, u64>,
+    /// The cells in `owner`.
+    owned: CellSet,
+    /// The cells of the objects the observer no longer sees.
+    settled_cells: CellSet,
     /// Tile → still lifes with a cell within one cell of it. Only looked up.
     still_near: FxHashMap<TileCoord, Vec<u64>>,
-    /// Tiles that may hold loose cells.
+    /// Tiles that may hold cells the observer sees, the loose ones among them.
     dirty: BTreeSet<TileCoord>,
-    cache: ShapeCache,
+    /// Tiles where an object was destroyed since masks were last tried.
+    broken: BTreeSet<TileCoord>,
+    /// Masks are tried everywhere next time.
+    try_all: bool,
+    index: PatternIndex,
+    observer: Observer,
     /// Every pattern tracked in this run. Only looked up.
     patterns: FxHashMap<PatternKey, Arc<Periodic>>,
     counts: Counts,
@@ -176,7 +238,6 @@ pub struct Classifier {
     evicted: BTreeMap<PatternKey, u64>,
     /// Objects confirmed so far, whatever became of them.
     detected: Census,
-
     /// Cells the evicted ships had when they were removed.
     evicted_cells: u64,
     evict_delay: u32,
@@ -188,15 +249,15 @@ pub struct Classifier {
 impl Classifier {
     /// `evict_delay` is the wait before a safe ship is evicted; `u32::MAX`
     /// disables eviction.
-    pub fn new(cache: ShapeCache, evict_delay: u32) -> Self {
-        Self::with_evicted(cache, evict_delay, BTreeMap::new(), 0)
+    pub fn new(index: PatternIndex, evict_delay: u32) -> Self {
+        Self::with_evicted(index, evict_delay, BTreeMap::new(), 0)
     }
 
     /// Like [`Classifier::new`], for a run whose earlier classifiers already
     /// evicted ships: `evicted` and `evicted_cells` (their frozen cell count)
     /// count from the start, as [`Classifier::into_parts`] returned them.
     pub fn with_evicted(
-        cache: ShapeCache,
+        index: PatternIndex,
         evict_delay: u32,
         evicted: BTreeMap<PatternKey, u64>,
         evicted_cells: u64,
@@ -204,9 +265,14 @@ impl Classifier {
         Classifier {
             objects: BTreeMap::new(),
             owner: FxHashMap::default(),
+            owned: CellSet::default(),
+            settled_cells: CellSet::default(),
             still_near: FxHashMap::default(),
             dirty: BTreeSet::new(),
-            cache,
+            broken: BTreeSet::new(),
+            try_all: true,
+            index,
+            observer: Observer::default(),
             patterns: FxHashMap::default(),
             counts: Counts::default(),
             loose: 0,
@@ -220,13 +286,14 @@ impl Classifier {
         }
     }
 
-    pub fn into_cache(self) -> ShapeCache {
-        self.cache
+    /// The index, with the patterns found in this run.
+    pub fn into_index(self) -> PatternIndex {
+        self.index
     }
 
-    /// The cache, the evicted ships by pattern and their frozen cell count.
-    pub fn into_parts(self) -> (ShapeCache, BTreeMap<PatternKey, u64>, u64) {
-        (self.cache, self.evicted, self.evicted_cells)
+    /// The index, the evicted ships by pattern and their frozen cell count.
+    pub fn into_parts(self) -> (PatternIndex, BTreeMap<PatternKey, u64>, u64) {
+        (self.index, self.evicted, self.evicted_cells)
     }
 
     /// Call once for the current generation, then after every
@@ -241,14 +308,17 @@ impl Classifier {
             self.started = true;
             self.dirty.extend(u.cells().into_iter().map(tile_of));
         }
-        let generation = u.generation();
-        let loose = u.population() - self.owner.len() as u64;
-        if loose <= EVERY_TICK_LOOSE_LIMIT || generation.is_multiple_of(SLOW_REGROUP_EVERY) {
-            self.regroup(u);
-        }
+        self.match_known(u);
+        self.find_unknown(u);
         self.record_detected();
         self.evict(u);
         self.update_counts(u);
+    }
+
+    /// True if every area with loose cells repeats, as of the last `observe`:
+    /// what is loose may soon be found to be a pattern.
+    pub fn loose_repeats(&self) -> bool {
+        self.observer.all_repeat()
     }
 
     /// The category a live cell is drawn in.
@@ -362,8 +432,9 @@ impl Classifier {
         self.patterns.get(key).cloned()
     }
 
-    /// Steps 1 and 2: ages every object, checks it against its prediction and
-    /// the independence rule, and dissolves the ones that fail.
+    /// Ages every object and destroys the ones that no longer stand as their
+    /// pattern predicts. All are judged on the same plane, whatever becomes of
+    /// the others.
     fn verify(&mut self, u: &Universe) {
         let get = u.getter();
         let mut woken = BTreeSet::new();
@@ -373,124 +444,139 @@ impl Classifier {
             }
         }
 
-        // Objects checked this tick with their predicted cells.
-        let mut held: Vec<(u64, Vec<Cell>)> = Vec::new();
-        let mut failed: Vec<(u64, Vec<Cell>)> = Vec::new();
+        let mut moved: Vec<u64> = Vec::new();
+        let mut failed: Vec<u64> = Vec::new();
+        let mut settled: Vec<u64> = Vec::new();
         for o in self.objects.values_mut() {
             let still = o.is_still();
             if !still {
                 for c in o.cells() {
                     self.owner.remove(&c);
+                    self.owned.remove(c);
+                    if o.is_settled() {
+                        self.settled_cells.remove(c);
+                    }
                 }
             }
             o.age += 1;
-            if still && !woken.contains(&o.id) {
+            o.tracked += 1;
+            if (!still || woken.contains(&o.id)) && !o.stands(u, &get) {
+                failed.push(o.id);
                 continue;
             }
-            let predicted = o.cells();
-            if holds(&get, &predicted) {
-                held.push((o.id, predicted));
-            } else {
-                failed.push((o.id, predicted));
+            if !still {
+                moved.push(o.id);
+            }
+            if o.tracked == SETTLED_AFTER {
+                settled.push(o.id);
             }
         }
-
-        // Moving cells of failed objects are already out of `owner`, and
-        // must go before the new cells of the others come in.
-        for (id, cells) in failed {
-            let o = self.objects.remove(&id).expect("object being verified");
-            if o.is_still() {
-                self.forget_still(&o);
-                for c in &cells {
-                    self.owner.remove(c);
+        // The old cells of all moving objects are out before the new ones of
+        // any come in.
+        for id in moved {
+            let o = &self.objects[&id];
+            for c in o.cells() {
+                self.owner.insert(c, id);
+                self.owned.insert(c);
+                if o.is_settled() {
+                    self.settled_cells.insert(c);
                 }
             }
-            self.dirty.extend(cells.into_iter().map(tile_of));
         }
-        for (id, cells) in &held {
-            for &c in cells {
-                self.owner.insert(c, *id);
+        for id in settled {
+            let o = &self.objects[&id];
+            for c in o.cells() {
+                self.settled_cells.insert(c);
+            }
+            for a in o.areas() {
+                self.observer.forget(a);
             }
         }
-
-        // A link between cells of different owners (or none) means the
-        // object is not independent of what it touches.
-        let mut merged = BTreeSet::new();
-        for (_, cells) in &held {
-            // Every cell next to the object is dead (it held), so only a live
-            // cell two cells away can be linked to it; none in its box grown
-            // by two means none at all.
-            let near = bbox(cells).expect("an object has cells").expand(2);
-            if u.count_in(near) == cells.len() as u64 {
-                continue;
-            }
-            links(cells, &get, &mut |a, b| {
-                let (oa, ob) = (self.owner.get(&a), self.owner.get(&b));
-                if oa != ob {
-                    merged.extend(oa.copied());
-                    merged.extend(ob.copied());
-                }
-            });
-        }
-        for id in merged {
-            self.dissolve(id);
+        for id in failed {
+            self.destroy(id);
         }
     }
 
-    /// Step 3: groups the loose cells and tracks the periodic groups.
-    fn regroup(&mut self, u: &Universe) {
-        let generation = u.generation();
-        let mut seeds = Vec::new();
-        let mut tile = Vec::new();
+    /// Tracks the known patterns among the loose cells. Where several fit, the
+    /// one with more cells wins, then the first by its cells, so that nothing
+    /// depends on how the index came about.
+    fn match_known(&mut self, u: &Universe) {
+        let everywhere = std::mem::take(&mut self.try_all);
+        let broken = std::mem::take(&mut self.broken);
+        let hot: FxHashSet<TileCoord> = u.changed_tiles().iter().chain(&broken).copied().collect();
+        let get = u.getter();
+        let mut matches = Vec::new();
         for &t in &self.dirty {
-            tile.clear();
-            u.tile_cells(t, &mut tile);
-            seeds.extend(tile.iter().filter(|c| !self.owner.contains_key(c)));
-        }
-
-        let mut sets = UnionFind::default();
-        while !seeds.is_empty() {
-            for &c in &seeds {
-                sets.add(c);
+            let near = || (-1..=1).any(|dy| (-1..=1).any(|dx| hot.contains(&(t.0 + dx, t.1 + dy))));
+            if !everywhere && !near() {
+                continue;
             }
-            let mut reached = BTreeSet::new();
-            links(&seeds, &u.getter(), &mut |a, b| {
-                // A cell already in `sets` was looked up when it came in.
-                let [a, b] = [a, b].map(|c| {
-                    let (i, new) = sets.add(c);
-                    if new {
-                        reached.extend(self.owner.get(&c).copied());
-                    }
-                    i
-                });
-                sets.union(a, b);
-            });
-            seeds = reached
-                .into_iter()
-                .flat_map(|id| self.dissolve(id))
-                .collect();
-        }
-
-        self.dirty.clear();
-        for group in sets.groups() {
-            let deferred =
-                group.len() > LARGE_GROUP && !generation.is_multiple_of(LARGE_GROUP_EVERY);
-            if !deferred {
-                let (shape, anchor) = normalize(&group);
-                if let Verdict::Periodic(pattern) = self.cache.verdict(&shape) {
-                    self.track(pattern, anchor);
-                    continue;
+            let loose = self.owned.left_in(u, t);
+            if loose == EMPTY {
+                continue;
+            }
+            for c in cells_of(t, &first_cells(u, t, &loose)) {
+                for m in self.index.matches_at(c, &get) {
+                    matches.push((m.cells(), m));
                 }
             }
-            self.dirty.extend(group.into_iter().map(tile_of));
+        }
+        matches.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        for (cells, m) in matches {
+            if cells.iter().all(|c| !self.owner.contains_key(c)) {
+                self.track(m.known, m.phase, m.anchor, 0);
+            }
         }
     }
 
-    /// Starts tracking a group found periodic. Its links all stay inside the
-    /// group (a group is closed under `links`), so it passes the merge check.
-    fn track(&mut self, pattern: Arc<Periodic>, anchor: Cell) {
+    /// Shows the observer the loose cells and tracks the patterns it finds.
+    fn find_unknown(&mut self, u: &Universe) {
+        let mut areas: BTreeMap<AreaCoord, AreaBits> = BTreeMap::new();
+        let (owned, settled) = (&self.owned, &self.settled_cells);
+        self.dirty.retain(|&t| {
+            let seen = settled.left_in(u, t);
+            if seen == EMPTY {
+                return false;
+            }
+            let loose = owned.left_in(u, t);
+            for i in 0..16 {
+                let a = ((t.0 << 2) + (i & 3), (t.1 << 2) + (i >> 2));
+                if area_bits(&seen, a) != [0; 16] {
+                    areas.insert(a, area_bits(&loose, a));
+                }
+            }
+            true
+        });
+        let found = self.observer.observe(&areas, &|a| {
+            area_bits(&settled.left_in(u, (a.0 >> 2, a.1 >> 2)), a)
+        });
+        let known_before = self.index.len();
+        for phases in found {
+            for c in &phases[0] {
+                if let Some(&id) = self.owner.get(c) {
+                    self.destroy(id);
+                }
+            }
+            let b = bbox(&phases[0]).expect("a pattern has live cells");
+            let age = phases.len() as u64;
+            let phases = phases
+                .iter()
+                .map(|cells| translate(cells, (-b.x0, -b.y0)))
+                .collect();
+            let known = self.index.add_found(Periodic::from_phases(phases, 0, 0));
+            self.track(known, 0, (b.x0, b.y0), age);
+        }
+        // Copies that have not changed lately are matched next time.
+        self.try_all = self.index.len() > known_before;
+    }
+
+    /// Starts tracking a pattern whose `phases[phase]`, moved by `anchor`, is on
+    /// the plane now and which has lived for `age` ticks: 0, or for a pattern
+    /// that stays in place whole periods. Its cells must be loose.
+    fn track(&mut self, known: Arc<Known>, phase: u32, anchor: Cell, age: u64) {
         let id = self.next_id;
         self.next_id += 1;
+        let pattern = Arc::clone(&known.pattern);
         if !self.patterns.contains_key(&pattern.key) {
             self.patterns
                 .insert(pattern.key.clone(), Arc::clone(&pattern));
@@ -499,11 +585,16 @@ impl Classifier {
             id,
             pattern,
             anchor,
-            age: 0,
+            age,
+            known,
+            phase,
+            tracked: 0,
+            counted: false,
             safe_for: None,
         };
         for c in o.cells() {
             self.owner.insert(c, id);
+            self.owned.insert(c);
         }
         if o.is_still() {
             for t in o.halo_tiles() {
@@ -513,20 +604,30 @@ impl Classifier {
         self.objects.insert(id, o);
     }
 
-    /// Stops tracking an object; its cells become loose. Returns them.
-    fn dissolve(&mut self, id: u64) -> Vec<Cell> {
+    /// Stops tracking an object; those of its cells that are alive are loose.
+    fn destroy(&mut self, id: u64) {
         let Some(o) = self.objects.remove(&id) else {
-            return Vec::new();
+            return;
         };
         if o.is_still() {
             self.forget_still(&o);
         }
-        let cells = o.cells();
-        for &c in &cells {
-            self.owner.remove(&c);
-            self.dirty.insert(tile_of(c));
+        if o.is_settled() {
+            for a in o.areas() {
+                self.observer.forget(a);
+            }
         }
-        cells
+        for c in o.cells() {
+            // A moving object that failed is already out of `owner`, and where
+            // it should be now there may be another one.
+            if self.owner.get(&c) == Some(&id) {
+                self.owner.remove(&c);
+                self.owned.remove(c);
+                self.settled_cells.remove(c);
+            }
+            self.dirty.insert(tile_of(c));
+            self.broken.insert(tile_of(c));
+        }
     }
 
     fn forget_still(&mut self, o: &Object) {
@@ -540,11 +641,11 @@ impl Classifier {
         }
     }
 
-    /// Counts the objects confirmed by this `observe`: an object's age equals
-    /// its period in exactly one.
+    /// Counts the objects confirmed since the last `observe`.
     fn record_detected(&mut self) {
-        for o in self.objects.values() {
-            if o.age == u64::from(o.pattern.period) {
+        for o in self.objects.values_mut() {
+            if !o.counted && o.confirmed() {
+                o.counted = true;
                 *self.detected.entry(o.pattern.key.clone()).or_default() += 1;
             }
         }
@@ -599,17 +700,23 @@ impl Classifier {
         for &id in &waited {
             let o = self.objects.remove(&id).expect("a waiting ship");
             let cells = o.cells();
-            for c in &cells {
-                self.owner.remove(c);
+            for &c in &cells {
+                self.owner.remove(&c);
+                self.owned.remove(c);
+                self.settled_cells.remove(c);
             }
             u.remove(&cells);
+            // It has not died, so what it came from has not come to an end.
+            for a in o.areas() {
+                self.observer.forget(a);
+            }
             self.evicted_cells += cells.len() as u64;
             *self.evicted.entry(o.pattern.key.clone()).or_default() += 1;
         }
         !waited.is_empty()
     }
 
-    /// Step 4.
+    /// Counts the cells of every category.
     fn update_counts(&mut self, u: &Universe) {
         let mut counts = Counts::default();
         for o in self.objects.values() {
@@ -698,7 +805,7 @@ impl<'a> Frontier<'a> {
     fn is_safe(&self, ship: &Object) -> bool {
         let velocity = Velocity::of(&ship.pattern);
         let upcoming: Vec<Vec<Cell>> = (0..u64::from(ship.pattern.period))
-            .map(|k| translate(&ship.pattern.cells_at(ship.age + k), ship.anchor))
+            .map(|k| translate(&ship.pattern.cells_at(ship.time() + k), ship.anchor))
             .collect();
         is_safe(&upcoming, (velocity.dx, velocity.dy), &|dir| {
             let i = DIRECTIONS
@@ -721,80 +828,54 @@ impl<'a> Frontier<'a> {
     }
 }
 
-/// True if `cells` (sorted) are all alive and every other cell next to them
-/// is dead.
-fn holds(get: &dyn Fn(Cell) -> bool, cells: &[Cell]) -> bool {
-    cells.iter().all(|&c| get(c))
-        && cells.iter().all(|&(x, y)| {
-            NEIGHBOURS.iter().all(|&(dx, dy)| {
-                let n = (x + dx, y + dy);
-                cells.binary_search(&n).is_ok() || !get(n)
-            })
-        })
-}
-
 /// The tile holding a cell (see [`TileCoord`]).
 fn tile_of((x, y): Cell) -> TileCoord {
     (x >> 6, y >> 6)
 }
 
-/// Disjoint sets of cells, added as they are met.
-#[derive(Default)]
-struct UnionFind {
-    /// Only looked up, never iterated.
-    index: FxHashMap<Cell, usize>,
-    cells: Vec<Cell>,
-    parent: Vec<usize>,
+/// The cells set in the rows of tile `t`.
+fn cells_of(t: TileCoord, rows: &Rows) -> Vec<Cell> {
+    let mut cells = Vec::new();
+    for (y, &row) in (t.1 << 6..).zip(rows) {
+        let mut bits = row;
+        while bits != 0 {
+            cells.push(((t.0 << 6) + bits.trailing_zeros() as i32, y));
+            bits &= bits - 1;
+        }
+    }
+    cells
 }
 
-impl UnionFind {
-    /// The index of `c`, and whether it was added just now.
-    fn add(&mut self, c: Cell) -> (usize, bool) {
-        let next = self.cells.len();
-        let i = *self.index.entry(c).or_insert(next);
-        if i == next {
-            self.cells.push(c);
-            self.parent.push(i);
-        }
-        (i, i == next)
-    }
+/// The part of the rows of its tile that area `a` covers.
+fn area_bits(rows: &Rows, a: AreaCoord) -> AreaBits {
+    let (column, row) = ((a.0 & 3) * 16, (a.1 & 3) as usize * 16);
+    std::array::from_fn(|y| (rows[row + y] >> column) as u16)
+}
 
-    fn root(&mut self, mut i: usize) -> usize {
-        while self.parent[i] != i {
-            self.parent[i] = self.parent[self.parent[i]];
-            i = self.parent[i];
-        }
-        i
+/// The cells of `rows`, in tile `t`, that can be the first cell of a pattern:
+/// nothing is alive to the west, north-west, south-west or north of them.
+fn first_cells(u: &Universe, t: TileCoord, rows: &Rows) -> Rows {
+    let tile = |dx, dy| u.tile((t.0 + dx, t.1 + dy)).unwrap_or(&EMPTY);
+    let (west, here) = (tile(-1, 0), tile(0, 0));
+    // Rows -1..=64 of the tile, each with the same row of the tile to the west.
+    let mut live = [(0, 0); 66];
+    live[0] = (tile(-1, -1)[63], tile(0, -1)[63]);
+    for y in 0..64 {
+        live[y + 1] = (west[y], here[y]);
     }
-
-    /// Joins the sets of the cells with indices `a` and `b`.
-    fn union(&mut self, a: usize, b: usize) {
-        let (a, b) = (self.root(a), self.root(b));
-        self.parent[a] = b;
-    }
-
-    /// The sets, each sorted, ordered by their first cell.
-    fn groups(mut self) -> Vec<Vec<Cell>> {
-        let mut order: Vec<usize> = (0..self.cells.len()).collect();
-        order.sort_unstable_by_key(|&i| self.cells[i]);
-        let mut slot = vec![usize::MAX; self.cells.len()];
-        let mut groups: Vec<Vec<Cell>> = Vec::new();
-        for i in order {
-            let r = self.root(i);
-            if slot[r] == usize::MAX {
-                slot[r] = groups.len();
-                groups.push(Vec::new());
-            }
-            groups[slot[r]].push(self.cells[i]);
-        }
-        groups
-    }
+    live[65] = (tile(-1, 1)[0], tile(0, 1)[0]);
+    let moved_east = |(west, here): (u64, u64)| here << 1 | west >> 63;
+    std::array::from_fn(|y| {
+        let west = moved_east(live[y]) | moved_east(live[y + 1]) | moved_east(live[y + 2]);
+        rows[y] & !(west | live[y].1)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grouping::groups;
+    use crate::index::builtin;
+    use crate::pattern::from_key;
     use crate::rle;
     use crate::soup::{SoupKind, SoupSpec, Symmetry, Template, generate};
 
@@ -806,6 +887,8 @@ mod tests {
     const GLIDER: &str = "bo$2bo$3o!";
     const R_PENTOMINO: &str = "b2o$2o$bo!";
     const BI_BLOCK: &str = "2ob2o$2ob2o!";
+    const PENTADECATHLON: &str = "2bo4bo2b$2ob4ob2o$2bo4bo!";
+    const FIGURE_EIGHT: &str = "3o$3o$3o$3b3o$3b3o$3b3o!";
     const TRAFFIC_LIGHT: &str = "2b3o2b2$o5bo$o5bo$o5bo2$2b3o!";
     const PULSAR: &str = "2b3o3b3o2b2$o4bobo4bo$o4bobo4bo$o4bobo4bo$2b3o3b3o2b2$2b3o3b3o2b$o4bobo4bo$o4bobo4bo$o4bobo4bo2$2b3o3b3o!";
 
@@ -835,8 +918,12 @@ mod tests {
 
     /// Observes generation 0, then steps and observes `ticks` times.
     fn run(cells: Vec<Cell>, ticks: u32) -> (Universe, Classifier) {
+        run_with(builtin(), cells, ticks)
+    }
+
+    fn run_with(index: PatternIndex, cells: Vec<Cell>, ticks: u32) -> (Universe, Classifier) {
         let mut u = Universe::from_cells(cells);
-        let mut c = Classifier::new(ShapeCache::default(), u32::MAX);
+        let mut c = Classifier::new(index, u32::MAX);
         c.observe(&mut u);
         for _ in 0..ticks {
             tick(&mut u, &mut c);
@@ -983,7 +1070,7 @@ mod tests {
         for _ in 0..500 {
             u.step();
         }
-        let mut c = Classifier::new(ShapeCache::default(), u32::MAX);
+        let mut c = Classifier::new(builtin(), u32::MAX);
         c.observe(&mut u);
         for _ in 0..10 {
             assert_eq!(c.counts().total(), u.population());
@@ -1004,28 +1091,6 @@ mod tests {
     }
 
     #[test]
-    fn large_group_deferred() {
-        // A random blob throws off small groups from the first tick, and those
-        // are solo-tested on every tick (decision 5), so only shapes of more
-        // than 256 cells are watched.
-        let blob: Vec<Cell> = soup(40, 0.4, 7).into_iter().take(600).collect();
-        assert_eq!(blob.len(), 600);
-        let (mut u, mut c) = run(blob, 0);
-        let large = |c: &Classifier| c.cache.count_larger_than(LARGE_GROUP);
-        // Generation 0 is a multiple of 64, so the blob was tested.
-        let tested = large(&c);
-        assert!(tested >= 1);
-        let mut large_group_seen = false;
-        for _ in 1..64 {
-            tick(&mut u, &mut c);
-            assert_ne!(u.generation() % 64, 0);
-            large_group_seen |= groups(&u.cells()).iter().any(|g| g.len() > LARGE_GROUP);
-            assert_eq!(large(&c), tested, "at {}", u.generation());
-        }
-        assert!(large_group_seen, "the test needs a large group to defer");
-    }
-
-    #[test]
     fn a_block_formed_in_a_crowded_soup_is_still_at_once() {
         // Three cells of a block, which the first step completes, far from a
         // soup as crowded as a large one.
@@ -1043,7 +1108,7 @@ mod tests {
     /// Like [`run`] with no ticks, but with eviction after `delay`.
     fn start(cells: Vec<Cell>, delay: u32) -> (Universe, Classifier) {
         let mut u = Universe::from_cells(cells);
-        let mut c = Classifier::new(ShapeCache::default(), delay);
+        let mut c = Classifier::new(builtin(), delay);
         c.observe(&mut u);
         (u, c)
     }
@@ -1125,8 +1190,9 @@ mod tests {
         let (lwss_gone, glider_gone) = (lwss_gone.unwrap(), glider_gone.unwrap());
         assert!(glider_gone >= lwss_gone + 10, "{lwss_gone} {glider_gone}");
         assert_eq!(u.population(), 0);
-        // The LWSS left on an odd generation, with 12 cells, the glider with 5.
-        assert_eq!(c.counts().ship, 17);
+        // The LWSS is known from generation 0, so it left at 14, with 9 cells;
+        // the glider has 5.
+        assert_eq!(c.counts().ship, 14);
     }
 
     #[test]
@@ -1174,7 +1240,7 @@ mod tests {
     fn evicted_tallies_carry_over() {
         let carried = BTreeMap::from([(key(GLIDER), 2)]);
         let mut u = Universe::from_cells(at(BLOCK, 0, 0));
-        let mut c = Classifier::with_evicted(ShapeCache::default(), 10, carried.clone(), 10);
+        let mut c = Classifier::with_evicted(builtin(), 10, carried.clone(), 10);
         c.observe(&mut u);
         tick(&mut u, &mut c);
         assert_eq!(c.counts().ship, 10);
@@ -1182,10 +1248,74 @@ mod tests {
         let expected = Census::from([(key(BLOCK), 1), (key(GLIDER), 2)]);
         assert_eq!(c.census(), expected);
         assert_eq!(c.detected(), &expected);
-        let (cache, evicted, cells) = c.into_parts();
-        assert!(!cache.is_empty());
+        let (_, evicted, cells) = c.into_parts();
         assert_eq!(evicted, carried);
         assert_eq!(cells, 10);
+    }
+
+    #[test]
+    fn unknown_patterns_are_found_and_then_matched() {
+        for (body, period) in [(BLOCK, 1), (BLINKER, 2), (PULSAR, 3)] {
+            let category = from_key(&key(body)).category();
+            let (u, c) = run_with(PatternIndex::default(), at(body, -5, -5), 12);
+            assert!(all_are(&u, &c, category), "{body}");
+            let once = Census::from([(key(body), 1)]);
+            assert_eq!(c.census(), once);
+            assert_eq!(c.detected(), &once);
+            // A second copy is matched by mask, so coloured after one period.
+            let (u, c) = run_with(c.into_index(), at(body, 40, 9), period);
+            assert!(all_are(&u, &c, category), "{body} again");
+        }
+    }
+
+    #[test]
+    fn an_unknown_ship_stays_red() {
+        let (u, c) = run_with(PatternIndex::default(), at(GLIDER, 0, 0), 300);
+        assert!(all_are(&u, &c, Category::Other));
+        assert!(!c.settled());
+    }
+
+    #[test]
+    fn a_known_part_does_not_hide_an_unknown_pattern() {
+        // Only the block is known, so the bi-block has to be found.
+        let index = PatternIndex::from_keys([&key(BLOCK)]);
+        let (_, c) = run_with(index, at(BI_BLOCK, 0, 0), 5);
+        assert_eq!(c.census(), Census::from([(key(BI_BLOCK), 1)]));
+    }
+
+    #[test]
+    fn a_gun_is_never_a_pattern() {
+        // It repeats in its own areas, and where its gliders are evicted the
+        // plane repeats too, but what it sends out never comes back.
+        let gun = "24bo$22bobo$12b2o6b2o12b2o$11bo3bo4b2o12b2o$2o8bo5bo3b2o$2o8bo3bob2o4bobo$10bo5bo7bo$11bo3bo$12b2o!";
+        for delay in [10, u32::MAX] {
+            let (mut u, mut c) = start(at(gun, 0, 0), delay);
+            for _ in 0..600 {
+                tick(&mut u, &mut c);
+                assert!(!c.settled(), "at {}", u.generation());
+            }
+            let largest = c.detected().keys().map(|k| k.cells().len()).max();
+            assert!(largest < Some(10), "{largest:?}");
+        }
+    }
+
+    #[test]
+    fn a_tub_pair_is_two_patterns() {
+        let (_, c) = run(at("bo3bo$obobobo$bo3bo!", 0, 0), 1);
+        assert_eq!(c.census(), Census::from([(key("bo$obo$bo!"), 2)]));
+    }
+
+    #[test]
+    fn a_long_lived_neighbour_does_not_hide_an_unknown() {
+        // Periods 15 and 8 in one area repeat together only after 120 ticks, so
+        // the pentadecathlon is found once the figure eight leaves the
+        // fingerprints at 60.
+        let mut cells = at(PENTADECATHLON, 2, 2);
+        cells.extend(at(FIGURE_EIGHT, 5, 12));
+        let index = PatternIndex::from_keys([&key(FIGURE_EIGHT)]);
+        let (_, c) = run_with(index, cells, 130);
+        let expected = Census::from([(key(PENTADECATHLON), 1), (key(FIGURE_EIGHT), 1)]);
+        assert_eq!(c.census(), expected);
     }
 
     #[test]

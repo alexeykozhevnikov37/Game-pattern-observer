@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use eframe::egui;
 use life_core::catalogue::{Catalogue, CatalogueError, display_name};
-use life_core::pattern::{Category, PatternKey, Periodic, ShapeCache};
+use life_core::index::PatternIndex;
+use life_core::pattern::{Category, PatternKey, Periodic};
 use life_core::rle::RleError;
 use life_core::sim::{EVICT_DELAY, Outcome, Simulation};
 use life_core::soup::generate;
@@ -661,7 +662,8 @@ impl App {
             return;
         };
         let cells = universe.cells();
-        let sim = Simulation::new(&cells, ShapeCache::default(), EVICT_DELAY);
+        let index = PatternIndex::new(&read(&self.catalogue));
+        let sim = Simulation::new(&cells, index, EVICT_DELAY);
         self.start_cells = cells;
         let repaint_ctx = ctx.clone();
         let worker = Worker::spawn(
@@ -1212,7 +1214,11 @@ mod tests {
         app.form_open = false;
         app.set_editing(&BLOCK);
         run_frame(&ctx, &mut app);
-        let sim = Simulation::new(&BLOCK, ShapeCache::default(), EVICT_DELAY);
+        let sim = Simulation::new(
+            &BLOCK,
+            PatternIndex::new(&Catalogue::builtin()),
+            EVICT_DELAY,
+        );
         let worker = Worker::spawn(sim, Arc::clone(&app.catalogue), Box::new(|| panic!("boom")));
         app.start_cells = BLOCK.to_vec();
         app.sim = Sim::Live(worker);
@@ -1883,7 +1889,11 @@ mod tests {
         // A run stopped while the blinker is still a candidate, shown as "other".
         let mut app = app();
         app.form_open = false;
-        let sim = Simulation::new(&at("3o!", 0, 0), ShapeCache::default(), EVICT_DELAY);
+        let sim = Simulation::new(
+            &at("3o!", 0, 0),
+            PatternIndex::new(&Catalogue::builtin()),
+            EVICT_DELAY,
+        );
         app.sim = Sim::Finished(Box::new(sim));
         app.state = State::Finished;
         let ctx = egui::Context::default();
@@ -1902,6 +1912,8 @@ mod tests {
         // Keeps the run going long after the galaxy is recognised.
         cells.extend(at("b2o$2o$bo!", 60, 0));
         let (ctx, mut app) = editing(&cells);
+        // It is found after two periods, which takes a while at one per second.
+        app.speed = Speed::PerSecond(60);
         app.start(&ctx);
         // Paused once the galaxy has been recognised and listed.
         run_until(&ctx, &mut app, |a| {

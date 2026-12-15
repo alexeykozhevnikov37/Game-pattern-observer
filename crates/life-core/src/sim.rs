@@ -2,7 +2,7 @@
 //! headless runs.
 
 use crate::classifier::{Census, Classifier};
-use crate::pattern::ShapeCache;
+use crate::index::PatternIndex;
 use crate::{Cell, STEP_LIMIT, Universe};
 
 /// Ticks a ship waits, once recognised and safe, before it is evicted (§7).
@@ -28,13 +28,13 @@ pub struct Simulation {
 
 impl Simulation {
     /// Starts from `cells` at generation 0 and observes that generation.
-    pub fn new(cells: &[Cell], cache: ShapeCache, evict_delay: u32) -> Self {
-        Self::with_limit(cells, cache, evict_delay, STEP_LIMIT)
+    pub fn new(cells: &[Cell], index: PatternIndex, evict_delay: u32) -> Self {
+        Self::with_limit(cells, index, evict_delay, STEP_LIMIT)
     }
 
-    fn with_limit(cells: &[Cell], cache: ShapeCache, evict_delay: u32, step_limit: u64) -> Self {
+    fn with_limit(cells: &[Cell], index: PatternIndex, evict_delay: u32, step_limit: u64) -> Self {
         let mut universe = Universe::from_cells(cells.iter().copied());
-        let mut classifier = Classifier::new(cache, evict_delay);
+        let mut classifier = Classifier::new(index, evict_delay);
         let initial_population = universe.population();
         classifier.observe(&mut universe);
         let mut sim = Simulation {
@@ -90,18 +90,19 @@ pub struct RunResult {
 }
 
 /// Runs `cells` to the stop rule, generation by generation, with eviction
-/// after [`EVICT_DELAY`]. Returns the cache for the next run.
-pub fn run_live(cells: &[Cell], cache: ShapeCache) -> (RunResult, ShapeCache) {
-    run_live_with_limit(cells, cache, STEP_LIMIT)
+/// after [`EVICT_DELAY`]. Returns the index, with
+/// the patterns found, for the next run.
+pub fn run_live(cells: &[Cell], index: PatternIndex) -> (RunResult, PatternIndex) {
+    run_live_with_limit(cells, index, STEP_LIMIT)
 }
 
 /// [`run_live`] with another step limit.
 pub(crate) fn run_live_with_limit(
     cells: &[Cell],
-    cache: ShapeCache,
+    index: PatternIndex,
     limit: u64,
-) -> (RunResult, ShapeCache) {
-    let mut sim = Simulation::with_limit(cells, cache, EVICT_DELAY, limit);
+) -> (RunResult, PatternIndex) {
+    let mut sim = Simulation::with_limit(cells, index, EVICT_DELAY, limit);
     let outcome = loop {
         if let Some(outcome) = sim.step() {
             break outcome;
@@ -113,12 +114,13 @@ pub(crate) fn run_live_with_limit(
         census: sim.classifier.census(),
         initial_population: sim.initial_population,
     };
-    (result, sim.classifier.into_cache())
+    (result, sim.classifier.into_index())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::index::builtin;
     use crate::pattern::PatternKey;
     use crate::rle;
     use crate::shape::translate;
@@ -143,12 +145,12 @@ mod tests {
     }
 
     fn live(cells: &[Cell]) -> RunResult {
-        run_live(cells, ShapeCache::default()).0
+        run_live(cells, builtin()).0
     }
 
     #[test]
     fn empty_soup_settles_at_zero() {
-        let sim = Simulation::new(&[], ShapeCache::default(), EVICT_DELAY);
+        let sim = Simulation::new(&[], builtin(), EVICT_DELAY);
         assert_eq!(sim.outcome(), Some(Outcome::Settled));
         let r = live(&[]);
         assert_eq!(r.outcome, Outcome::Settled);
@@ -175,7 +177,7 @@ mod tests {
 
     #[test]
     fn glider_settles_without_eviction() {
-        let mut sim = Simulation::new(&at(GLIDER, 0, 0), ShapeCache::default(), u32::MAX);
+        let mut sim = Simulation::new(&at(GLIDER, 0, 0), builtin(), u32::MAX);
         let outcome = loop {
             if let Some(o) = sim.step() {
                 break o;
@@ -191,7 +193,7 @@ mod tests {
     fn no_stop_before_collision() {
         let mut cells = at(BLOCK, 0, 0);
         cells.extend(at(GLIDER, -30, -30));
-        let mut sim = Simulation::new(&cells, ShapeCache::default(), EVICT_DELAY);
+        let mut sim = Simulation::new(&cells, builtin(), EVICT_DELAY);
         while sim.universe.generation() < 100 {
             assert_eq!(sim.outcome(), None, "at {}", sim.universe.generation());
             sim.step();
@@ -238,7 +240,7 @@ mod tests {
         // each grown by one cell, overlap, but no cell is near both.
         let mut cells = at(PULSAR, 0, 0);
         cells.extend(at(BLINKER, -4, -3));
-        let mut sim = Simulation::new(&cells, ShapeCache::default(), u32::MAX);
+        let mut sim = Simulation::new(&cells, builtin(), u32::MAX);
         let mut checked = 0;
         while sim.universe.generation() < 20 {
             let c = &sim.classifier;
@@ -269,7 +271,7 @@ mod tests {
 
     #[test]
     fn stopped_simulation_does_not_advance() {
-        let mut sim = Simulation::new(&at(BLOCK, 0, 0), ShapeCache::default(), EVICT_DELAY);
+        let mut sim = Simulation::new(&at(BLOCK, 0, 0), builtin(), EVICT_DELAY);
         let outcome = loop {
             if let Some(o) = sim.step() {
                 break o;

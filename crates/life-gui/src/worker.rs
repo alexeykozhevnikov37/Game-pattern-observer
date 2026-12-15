@@ -435,7 +435,7 @@ fn history_row(sim: &Simulation) -> [u64; 5] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use life_core::pattern::ShapeCache;
+    use life_core::index::PatternIndex;
     use life_core::rle;
     use life_core::shape::translate;
     use life_core::sim::EVICT_DELAY;
@@ -455,7 +455,7 @@ mod tests {
 
     fn spawn(cells: &[Cell]) -> Worker {
         Worker::spawn(
-            Simulation::new(cells, ShapeCache::default(), EVICT_DELAY),
+            Simulation::new(cells, PatternIndex::new(&Catalogue::builtin()), EVICT_DELAY),
             Arc::new(RwLock::new(Catalogue::builtin())),
             Box::new(|| {}),
         )
@@ -599,7 +599,11 @@ mod tests {
     #[test]
     fn hover_names_block() {
         // One step confirms the block.
-        let mut sim = Simulation::new(&at(BLOCK, 0, 0), ShapeCache::default(), EVICT_DELAY);
+        let mut sim = Simulation::new(
+            &at(BLOCK, 0, 0),
+            PatternIndex::new(&Catalogue::builtin()),
+            EVICT_DELAY,
+        );
         sim.step();
         let worker = Worker::spawn(
             sim,
@@ -697,7 +701,12 @@ mod tests {
     fn rank_names_ships_evicted_before_this_classifier() {
         let key = PatternKey::from_rle(GLIDER).unwrap();
         let evicted = BTreeMap::from([(key.clone(), 2)]);
-        let classifier = Classifier::with_evicted(ShapeCache::default(), EVICT_DELAY, evicted, 10);
+        let classifier = Classifier::with_evicted(
+            PatternIndex::new(&Catalogue::builtin()),
+            EVICT_DELAY,
+            evicted,
+            10,
+        );
         let rows = rank(&classifier, &Catalogue::builtin());
         let expected = RankRow {
             key,
@@ -736,7 +745,11 @@ mod tests {
     #[test]
     fn dead_worker_is_noticed() {
         let worker = Worker::spawn(
-            Simulation::new(&at(BLOCK, 0, 0), ShapeCache::default(), EVICT_DELAY),
+            Simulation::new(
+                &at(BLOCK, 0, 0),
+                PatternIndex::new(&Catalogue::builtin()),
+                EVICT_DELAY,
+            ),
             Arc::new(RwLock::new(Catalogue::builtin())),
             Box::new(|| panic!("boom")),
         );

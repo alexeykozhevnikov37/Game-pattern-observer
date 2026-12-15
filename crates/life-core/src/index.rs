@@ -14,11 +14,11 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use crate::Cell;
 use crate::catalogue::Catalogue;
 use crate::grouping::split_cycle;
 use crate::pattern::{PatternKey, Periodic, from_key};
-use crate::shape::{MAPS, normalize, translate};
+use crate::shape::{MAPS, bbox, normalize, translate};
+use crate::{Cell, Rect, Universe};
 
 /// Patterns found by observation that an index keeps. Those found later are
 /// tracked all the same, but not recognised by mask; this bounds the memory of
@@ -49,6 +49,8 @@ pub struct Mask {
     /// The other `0` cells: within 2 of a live cell, except its far diagonal
     /// corners. One of those can only bring a count from 1 to 2.
     pub rim: Vec<Cell>,
+    /// The box holding all of these.
+    reach: Rect,
 }
 
 impl Mask {
@@ -79,7 +81,13 @@ impl Mask {
         rim.sort_unstable();
         rim.dedup();
         rim.retain(|c| halo.binary_search_by_key(c, |h| h.0).is_err());
-        Mask { ones, halo, rim }
+        let reach = bbox(&ones).expect("a pattern has live cells").expand(2);
+        Mask {
+            ones,
+            halo,
+            rim,
+            reach,
+        }
     }
 
     /// True if the pattern stands here, independent of everything else, with
@@ -97,6 +105,25 @@ impl Mask {
                     .count();
                 count <= 2 || count == usize::from(own)
             })
+    }
+}
+
+impl Mask {
+    /// [`Self::fits`] on a whole plane, where `alive` answers for `u`. Quick if
+    /// nothing else is near.
+    pub fn fits_in(&self, at: Cell, u: &Universe, alive: &dyn Fn(Cell) -> bool) -> bool {
+        let reach = Rect {
+            x0: self.reach.x0 + at.0,
+            y0: self.reach.y0 + at.1,
+            x1: self.reach.x1 + at.0,
+            y1: self.reach.y1 + at.1,
+        };
+        let alone = u.count_in(reach) == self.ones.len() as u64;
+        if alone {
+            self.ones.iter().all(|&(x, y)| alive((x + at.0, y + at.1)))
+        } else {
+            self.fits(at, alive)
+        }
     }
 }
 
@@ -327,12 +354,20 @@ fn walk(first: Cell, alive: &dyn Fn(Cell) -> bool) -> u64 {
     key
 }
 
+/// The index of the builtin catalogue, made once.
+#[cfg(test)]
+pub(crate) fn builtin() -> PatternIndex {
+    static INDEX: std::sync::LazyLock<PatternIndex> =
+        std::sync::LazyLock::new(|| PatternIndex::new(&Catalogue::builtin()));
+    INDEX.clone()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::shape::{bbox, orientations};
+    use crate::shape::orientations;
     use crate::{rle, shape};
 
     const BLOCK: &str = "2o$2o!";

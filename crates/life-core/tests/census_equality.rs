@@ -3,8 +3,9 @@
 
 use std::time::Instant;
 
+use life_core::catalogue::Catalogue;
 use life_core::fast::run_fast;
-use life_core::pattern::ShapeCache;
+use life_core::index::PatternIndex;
 use life_core::sim::run_live;
 use life_core::soup::{SoupKind, SoupSpec, Symmetry, Template, generate};
 
@@ -59,7 +60,10 @@ fn kinds() -> Vec<(SoupKind, u64)> {
 /// Runs seeds `0..count / divisor` of every kind both ways and compares.
 fn compare(divisor: u64) {
     let start = Instant::now();
-    let (mut live_cache, mut fast_cache) = (ShapeCache::default(), ShapeCache::default());
+    let (mut live_index, mut fast_index) = (
+        PatternIndex::new(&Catalogue::builtin()),
+        PatternIndex::new(&Catalogue::builtin()),
+    );
     for (kind, count) in kinds() {
         for seed in 0..count / divisor {
             let spec = SoupSpec {
@@ -67,10 +71,10 @@ fn compare(divisor: u64) {
                 seed,
             };
             let cells = generate(&spec);
-            let (live, back) = run_live(&cells, live_cache);
-            live_cache = back;
-            let (fast, back) = run_fast(&cells, fast_cache);
-            fast_cache = back;
+            let (live, back) = run_live(&cells, live_index);
+            live_index = back;
+            let (fast, back) = run_fast(&cells, fast_index);
+            fast_index = back;
             assert_eq!(
                 (live.outcome, &live.census),
                 (fast.outcome, &fast.census),

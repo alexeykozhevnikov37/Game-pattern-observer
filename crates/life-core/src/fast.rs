@@ -18,7 +18,8 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::classifier::{Census, Classifier};
-use crate::pattern::{PatternKey, ShapeCache};
+use crate::index::PatternIndex;
+use crate::pattern::PatternKey;
 use crate::sim::{EVICT_DELAY, Outcome, RunResult, run_live_with_limit};
 use crate::{Cell, STEP_LIMIT, Universe};
 
@@ -39,7 +40,7 @@ const CHECK_TICKS: u64 = 128;
 
 /// What survives from one check to the next.
 struct Carry {
-    cache: ShapeCache,
+    index: PatternIndex,
     evicted: BTreeMap<PatternKey, u64>,
     /// Cells the evicted ships had when they were removed.
     evicted_cells: u64,
@@ -50,24 +51,24 @@ struct Carry {
 /// run's; the generation may be later. A check notices settling later than a
 /// live run would, so a soup that settles shortly before [`STEP_LIMIT`] could
 /// look unsettled: every run that reaches the limit is therefore run again
-/// with `run_live`, whose result is returned. Returns the cache for the next
-/// run.
-pub fn run_fast(cells: &[Cell], cache: ShapeCache) -> (RunResult, ShapeCache) {
-    run_fast_with_limit(cells, cache, STEP_LIMIT)
+/// with `run_live`, whose result is returned. Returns the index, with
+/// the patterns found, for the next run.
+pub fn run_fast(cells: &[Cell], index: PatternIndex) -> (RunResult, PatternIndex) {
+    run_fast_with_limit(cells, index, STEP_LIMIT)
 }
 
 /// [`run_fast`] with another step limit, so that tests can make a soup count
 /// as unsettled.
 pub fn run_fast_with_limit(
     cells: &[Cell],
-    cache: ShapeCache,
+    index: PatternIndex,
     limit: u64,
-) -> (RunResult, ShapeCache) {
-    let (result, cache) = run_fast_checks_only(cells, cache, limit);
+) -> (RunResult, PatternIndex) {
+    let (result, index) = run_fast_checks_only(cells, index, limit);
     if result.outcome == Outcome::StepLimit {
-        return run_live_with_limit(cells, cache, limit);
+        return run_live_with_limit(cells, index, limit);
     }
-    (result, cache)
+    (result, index)
 }
 
 /// The headless strategy alone: like [`run_fast_with_limit`], but a run that
@@ -76,13 +77,13 @@ pub fn run_fast_with_limit(
 #[doc(hidden)]
 pub fn run_fast_checks_only(
     cells: &[Cell],
-    cache: ShapeCache,
+    index: PatternIndex,
     limit: u64,
-) -> (RunResult, ShapeCache) {
+) -> (RunResult, PatternIndex) {
     let mut u = Universe::from_cells(cells.iter().copied());
     let initial_population = u.population();
     let mut carry = Carry {
-        cache,
+        index,
         evicted: BTreeMap::new(),
         evicted_cells: 0,
     };
@@ -119,7 +120,7 @@ pub fn run_fast_checks_only(
         census,
         initial_population,
     };
-    (result, carry.cache)
+    (result, carry.index)
 }
 
 /// True if the last [`REPEAT_SPAN`] populations equal those [`LAG`] ticks
@@ -129,11 +130,11 @@ fn repeats(history: &VecDeque<u64>) -> bool {
 }
 
 /// Watches `u` from its current generation with a fresh classifier. Returns
-/// how the run ended, or `None` if the check was abandoned; the cache and the
+/// how the run ended, or `None` if the check was abandoned; the index and the
 /// evicted ships go back into `carry` either way.
 fn check(u: &mut Universe, carry: &mut Carry, limit: u64) -> Option<(Outcome, Census)> {
     let mut c = Classifier::with_evicted(
-        std::mem::take(&mut carry.cache),
+        std::mem::take(&mut carry.index),
         EVICT_DELAY,
         std::mem::take(&mut carry.evicted),
         carry.evicted_cells,
@@ -153,7 +154,7 @@ fn check(u: &mut Universe, carry: &mut Carry, limit: u64) -> Option<(Outcome, Ce
         c.observe(u);
     };
     let end = end.map(|outcome| (outcome, c.census()));
-    (carry.cache, carry.evicted, carry.evicted_cells) = c.into_parts();
+    (carry.index, carry.evicted, carry.evicted_cells) = c.into_parts();
     end
 }
 
@@ -161,6 +162,7 @@ fn check(u: &mut Universe, carry: &mut Carry, limit: u64) -> Option<(Outcome, Ce
 mod tests {
     use super::*;
     use crate::catalogue::Catalogue;
+    use crate::index::builtin;
     use crate::rle;
     use crate::shape::translate;
     use crate::sim::run_live;
@@ -187,11 +189,11 @@ mod tests {
     }
 
     fn live(cells: &[Cell]) -> RunResult {
-        run_live(cells, ShapeCache::default()).0
+        run_live(cells, builtin()).0
     }
 
     fn fast(cells: &[Cell]) -> RunResult {
-        run_fast(cells, ShapeCache::default()).0
+        run_fast(cells, builtin()).0
     }
 
     fn assert_same(a: &RunResult, b: &RunResult) {
@@ -221,7 +223,6 @@ mod tests {
 
     #[test]
     fn stops_no_earlier_than_live() {
-        let (mut live_cache, mut fast_cache) = (ShapeCache::default(), ShapeCache::default());
         for seed in 0..50 {
             let spec = SoupSpec {
                 kind: SoupKind {
@@ -235,10 +236,8 @@ mod tests {
                 seed,
             };
             let cells = generate(&spec);
-            let (a, back) = run_live(&cells, live_cache);
-            live_cache = back;
-            let (b, back) = run_fast(&cells, fast_cache);
-            fast_cache = back;
+            // Neither side knows more than the other.
+            let (a, b) = (live(&cells), fast(&cells));
             assert!(
                 b.generation >= a.generation,
                 "{spec:?}: live {} fast {}",
@@ -249,9 +248,9 @@ mod tests {
     }
 
     #[test]
-    fn small_cache_changes_nothing() {
-        let (mut small, mut large) = (ShapeCache::with_limit(4), ShapeCache::default());
-        let (mut small_live, mut large_live) = (ShapeCache::with_limit(4), ShapeCache::default());
+    fn found_limit_changes_nothing() {
+        let (mut none, mut all) = (builtin().with_found_limit(0), builtin());
+        let (mut none_live, mut all_live) = (builtin().with_found_limit(0), builtin());
         for seed in 0..30 {
             let cells = generate(&SoupSpec {
                 kind: SoupKind {
@@ -264,19 +263,18 @@ mod tests {
                 },
                 seed,
             });
-            let (a, back) = run_fast(&cells, small);
-            small = back;
-            let (b, back) = run_fast(&cells, large);
-            large = back;
-            assert_same(&a, &b);
-            assert!(small.len() <= 4);
-            let (a, back) = run_live(&cells, small_live);
-            small_live = back;
-            let (b, back) = run_live(&cells, large_live);
-            large_live = back;
-            assert_same(&a, &b);
-            assert!(small_live.len() <= 4);
+            let (a, back) = run_fast(&cells, none);
+            none = back;
+            let (b, back) = run_fast(&cells, all);
+            all = back;
+            assert_eq!((a.outcome, a.census), (b.outcome, b.census), "seed {seed}");
+            let (a, back) = run_live(&cells, none_live);
+            none_live = back;
+            let (b, back) = run_live(&cells, all_live);
+            all_live = back;
+            assert_eq!((a.outcome, a.census), (b.outcome, b.census), "seed {seed}");
         }
+        assert_eq!((none.found_count(), none_live.found_count()), (0, 0));
     }
 
     #[test]
@@ -336,7 +334,7 @@ mod tests {
             fast(&cells).generation > settles,
             "the rerun is not reached"
         );
-        let limited = |limit| run_fast_with_limit(&cells, ShapeCache::default(), limit).0;
+        let limited = |limit| run_fast_with_limit(&cells, builtin(), limit).0;
         // Only the live rerun can settle within the limit.
         let r = limited(settles);
         assert_eq!((r.outcome, r.generation), (Outcome::Settled, settles));
