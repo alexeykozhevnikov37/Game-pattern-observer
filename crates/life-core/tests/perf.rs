@@ -2,24 +2,21 @@
 //! `cargo test -p life-core --release --test perf -- --ignored --nocapture`,
 //! one at a time and with nothing else heavy running.
 //!
-//! Measured 2026-12-15 (release, one thread, Windows 10 desktop that other
-//! programs kept about half busy, so timings vary by up to 2x):
+//! Measured 2026-12-16 (release, one thread, Windows 10 desktop, nothing else
+//! heavy running): medians of three runs each, alternating between the old
+//! classifier (grouping, solo tests and a shape cache) and the current one
+//! (mask index and observation).
 //!
-//! | check                    | budget       | before Task 12   | after          |
-//! |--------------------------|--------------|------------------|----------------|
-//! | tiny_soups_throughput    | >= 2,000/s   | 20/s (4.58M shapes cached) | 18/s (40,746 cached) |
-//! | huge_soup_fast           | <= 60 s      | 26.7 s           | 16.3 s         |
-//! | huge_soup_live_overhead  | <= 5x bare   | 59.6x (94.4 s / 1.58 s) | 20.6x (33.4 s / 1.62 s) |
+//! | check                    | budget       | old classifier       | now                  |
+//! |--------------------------|--------------|----------------------|----------------------|
+//! | tiny_soups_throughput    | >= 2,000/s   | 19/s (1,060 s)       | 42/s (471 s)         |
+//! | huge_soup_fast           | <= 60 s      | 11.8 s               | 11.4 s               |
+//! | huge_soup_live_overhead  | <= 5x bare   | 41.3x (45.9 s / 1.10 s) | 21.3x (23.3 s / 1.10 s) |
 //!
-//! Two budgets are missed. Over 300 tiny 16x16 soups `run_fast` takes about
-//! 67 ms per soup, stopping at generation 684 on average; about 37 ms of that
-//! is the classifier (regroup: `links` and union-find about a third, solo
-//! tests of new shapes about a third) and the rest is stepping. Most of the
-//! stepping cost of a lone small pattern is `Universe::step` running the full
-//! tile kernel on empty neighbour tiles, which is a cost of the current
-//! kernel rather than of 64x64 tiles as such. In the huge soup
-//! the per-tick verification of tracked objects and the slow regroups of over
-//! a million loose cells are what remain.
+//! Two budgets are still missed. In the huge live soup the engine's own step
+//! is about a twentieth of the time. The rest is split roughly evenly between
+//! checking tracked objects against their next phase, matching masks around
+//! loose cells, and fingerprinting areas to find repeats.
 
 use std::time::{Duration, Instant};
 

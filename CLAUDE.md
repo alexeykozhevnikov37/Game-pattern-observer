@@ -29,7 +29,7 @@ While working on a task, run only the focused tests for what you changed. Run `c
 
 - Rule B3/S23 only, unbounded plane. `Cell = (i32, i32)` is `(x, y)`; y grows downward.
 - `STEP_LIMIT` = 50,000 and `PERIOD_LIMIT` = 60, the same in GUI and headless.
-- GUI and headless must reach the same final census for the same starting cells. Both use the `life-core` engine, classifier, safety, stop rule and catalogue.
+- GUI and headless must reach the same final census for the same starting cells. Both use the `life-core` engine, pattern index, observer, classifier, safety, stop rule and catalogue.
 - A soup definition must give the same cells on every machine and future build, so the RNG lives in the crate.
 - Nothing Windows-specific.
 - "Interfaces" signatures in the plan are binding.

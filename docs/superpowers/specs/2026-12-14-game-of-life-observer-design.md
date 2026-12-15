@@ -33,6 +33,8 @@ generator, the classifier and the pattern catalogue.
 
 - Detecting infinite growth (guns, puffers). Such soups run until the step
   limit in both modes.
+- Detecting unknown ships. Their cells stay red and the soup runs to the step
+  limit.
 - Naming constellations (traffic light, honey farm). Only individual patterns.
 - Rules other than B3/S23.
 - Hashlife, GPU computation.
@@ -57,10 +59,9 @@ generator, the classifier and the pattern catalogue.
   GUI **(call: the GUI uses the same 50,000 figure)**.
 - Scale: both extremes matter — millions of tiny soups (around 16×16) in
   headless, and single huge soups (around 2000×2000) in either mode. Per-soup
-  setup cost and the shape cache must be cheap for the first; per-tick
-  grouping of large chaotic regions must stay affordable for the second (for
-  example by deferring solo tests on groups that are still changing). Each
-  needs its own performance check.
+  setup cost must be small for the first; the per-tick cost of large chaotic
+  regions must stay affordable for the second. Each needs its own performance
+  check.
 
 ## 4. Approaches considered
 
@@ -78,10 +79,12 @@ The owner chose **A**.
 
 | | Approach | Trade-off |
 |---|---|---|
-| **A — chosen** | Solo test plus confirmation: group cells by the independence rule, simulate each new group shape alone to find its period and displacement, cache the verdict by shape, colour it once the real simulation has matched the prediction for one full period | Cheap thanks to the cache; works for unknown patterns; needs a scratch simulator. |
-| B | Pure observation: keep a history of every region and wait to see it repeat | No side simulation, but heavy bookkeeping for moving and merging regions and nothing is cacheable. |
+| A — replaced on 2026-12-16 | Solo test plus confirmation: group cells by the independence rule, simulate each new group shape alone to find its period and displacement, cache the verdict by shape, colour it once the real simulation has matched the prediction for one full period | Cheap thanks to the cache; works for unknown patterns; needs a scratch simulator. |
+| B — replaced on 2026-12-16 | Pure observation: keep a history of every region and wait to see it repeat | No side simulation, but heavy bookkeeping for moving and merging regions and nothing is cacheable. |
+| **C — chosen** | Mask index plus observation: known patterns are matched by masks of all their phases and orientations; unknown still lifes and oscillators are found when a fixed area of the real simulation repeats, and then join the index | No side simulation and no grouping of chaos; fixed areas avoid the bookkeeping of B. Unknown ships are never found. |
 
-The owner chose **A**.
+The owner first chose **A** and replaced it with **C** on 2026-12-16: see the
+[mask index design](2026-12-16-mask-index-detection-design.md).
 
 ### Window toolkit
 
@@ -132,32 +135,41 @@ Period limit of 60 **(call)**. Anything slower stays "other".
 
 ### Independence rule (owner's definition)
 
-Two pieces are **independent patterns** if no empty cell that touches both has
-3 or more live neighbours. Otherwise they are **one pattern**.
+A pattern stands as long as nothing outside it influences the empty cells next
+to it enough. It is destroyed the moment an empty cell next to it is touched by
+an outside live cell and has more than 2 live neighbours in total. Pieces that
+would destroy each other this way are **one pattern**; otherwise they are
+**independent patterns**.
 
 - Two blocks one cell apart: the empty cells between them have 4 live
-  neighbours → one pattern, the bi-block.
+  neighbours → one pattern, the bi-block. If the second block appears later,
+  the first is destroyed then.
+- Two tubs tip to tip, one empty cell apart: 2 live neighbours → two patterns.
 - Traffic light: no shared empty cell reaches 3 → four separate blinkers.
-- For oscillators and ships the rule is checked in **every phase**, so a
-  pulsar (disconnected parts that give birth between them) is one pattern
-  **(call)**.
+- The rule holds in **every phase** of an oscillator or ship, so a pulsar
+  (disconnected parts that give birth between them) is one pattern **(call)**.
 
-A "piece" starts as a set of live cells connected through the 8 neighbours;
-pieces are merged whenever the rule says they are one pattern.
+### Classifier (mask index and observation)
 
-### Classifier (approach A)
+Summary; the details are in the
+[mask index design](2026-12-16-mask-index-detection-design.md).
 
-1. Each tick, in regions that changed, live cells are grouped by the
-   independence rule.
-2. For a group shape not seen before, the group is simulated alone on a
-   scratch grid for up to 60 ticks. Returning to itself in place makes it a
-   candidate still life or oscillator; returning shifted makes it a candidate
-   ship; otherwise it is "other". The verdict is cached by shape for the run.
-3. A candidate receives its category once the real simulation has matched the
-   solo prediction for one full period. Until then it is "other". If anything
-   later disturbs it, it becomes "other" again.
-4. Groups in tiles that did not change are not re-examined.
+1. An index holds every phase of every known pattern in all 8 orientations as
+   a mask: the cells that must be alive, and the cells around them that must be
+   dead or may be alive only as far as the independence rule allows. It starts
+   from the catalogue.
+2. Each tick, masks are matched around cells that are not yet recognised and
+   where something changed. If two patterns match, the larger wins.
+3. A match is tracked: each tick it must show its predicted next phase and
+   still satisfy the independence rule, otherwise it is destroyed and its cells
+   become "other". It receives its category after holding for one full period.
+4. Unknown still lifes and oscillators are found by watching the real
+   simulation: when an area of 16×16 cells keeps repeating with a period of at
+   most 60, its cells are recorded for one full period and split into patterns
+   by the independence rule. Each is coloured at once and joins the index, so
+   later copies are matched by mask.
 
+Nothing is simulated on the side, and chaotic regions are never grouped.
 Classification is live from the first tick in the GUI: a block that forms
 early turns grey while the rest is still red.
 
@@ -325,7 +337,8 @@ table at the end.
 - Live classification is off. The engine watches only the total cell count;
   when it becomes steady or repeating, the full classifier runs once. If the
   stop rule (section 8) holds, the soup is finished and counted; otherwise it
-  continues. A periodic fallback check guarantees a settled soup is noticed
+  continues. A check lasts long enough to observe and record an unknown pattern
+  of period 60. A periodic fallback check guarantees a settled soup is noticed
   even if the cheap signal misses it **(call)**.
 - The stop tick may be somewhat later than in the GUI; the final census must
   be the same.
