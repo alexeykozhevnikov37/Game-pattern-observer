@@ -35,7 +35,7 @@ pub const SPEEDS: [Speed; 9] = [
 ];
 
 /// The speed of a new worker.
-const DEFAULT_SPEED: Speed = Speed::PerSecond(30);
+const DEFAULT_SPEED: Speed = Speed::PerSecond(1);
 
 /// Longest stretch of stepping between two looks at the commands, at a chosen
 /// speed and at `Instant`.

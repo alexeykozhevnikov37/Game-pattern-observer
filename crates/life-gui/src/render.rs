@@ -8,16 +8,16 @@ use life_core::{Cell, Rect, Universe};
 use crate::view::View;
 
 pub const BLACK: [u8; 4] = [0, 0, 0, 255];
-pub const GREY: [u8; 4] = [128, 128, 128, 255];
+pub const YELLOW: [u8; 4] = [220, 200, 0, 255];
 pub const GREEN: [u8; 4] = [0, 200, 0, 255];
-pub const BLUE: [u8; 4] = [64, 160, 255, 255];
+pub const BLUE: [u8; 4] = [32, 100, 200, 255];
 pub const RED: [u8; 4] = [220, 0, 0, 255];
 pub const WHITE: [u8; 4] = [255, 255, 255, 255];
 
 pub fn colour(cat: Option<Category>) -> [u8; 4] {
     match cat {
         None => WHITE,
-        Some(Category::Still) => GREY,
+        Some(Category::Still) => YELLOW,
         Some(Category::Oscillator) => GREEN,
         Some(Category::Ship) => BLUE,
         Some(Category::Other) => RED,
@@ -81,7 +81,7 @@ fn pixels(c: i32, centre: f64, px_per_cell: f64, len: usize) -> Range<usize> {
 /// Which of two colours wins a pixel: Other > Ship > Oscillator > Still, any of
 /// them over the background.
 fn priority(colour: &[u8]) -> u8 {
-    [BLACK, WHITE, GREY, GREEN, BLUE, RED]
+    [BLACK, WHITE, YELLOW, GREEN, BLUE, RED]
         .iter()
         .position(|c| c == colour)
         .map_or(0, |i| i as u8)
@@ -112,9 +112,9 @@ mod tests {
     #[test]
     fn colours_of_categories() {
         assert_eq!(BLACK, [0, 0, 0, 255]);
-        assert_eq!(colour(Some(Category::Still)), [128, 128, 128, 255]);
+        assert_eq!(colour(Some(Category::Still)), [220, 200, 0, 255]);
         assert_eq!(colour(Some(Category::Oscillator)), [0, 200, 0, 255]);
-        assert_eq!(colour(Some(Category::Ship)), [64, 160, 255, 255]);
+        assert_eq!(colour(Some(Category::Ship)), [32, 100, 200, 255]);
         assert_eq!(colour(Some(Category::Other)), [220, 0, 0, 255]);
         assert_eq!(colour(None), [255, 255, 255, 255]);
     }
@@ -125,7 +125,7 @@ mod tests {
         for (i, &pixel) in p.iter().enumerate() {
             let (x, y) = (i % 16, i / 16);
             let inside = (8..12).contains(&x) && (6..10).contains(&y);
-            assert_eq!(pixel, if inside { GREY } else { BLACK }, "{x} {y}");
+            assert_eq!(pixel, if inside { YELLOW } else { BLACK }, "{x} {y}");
         }
     }
 

@@ -178,7 +178,7 @@ impl App {
             hover_at: None,
             tool: Tool::Draw,
             editor: Editor::default(),
-            speed: SPEEDS[4],
+            speed: SPEEDS[0],
             grid: false,
             form: NewSimForm::with_random_seed(),
             form_open: true,
@@ -979,9 +979,9 @@ mod tests {
         assert_eq!(app.history.rows.len() as u64, frame.generation + 1);
         assert_eq!(app.history.y_max(), 4);
         assert_eq!(population(&app), 4);
-        // Rendered on the UI thread now, in the still life grey.
+        // Rendered on the UI thread now, in the still life yellow.
         run_frame(&ctx, &mut app);
-        assert!(app.rgba.chunks(4).any(|p| p == crate::render::GREY));
+        assert!(app.rgba.chunks(4).any(|p| p == crate::render::YELLOW));
     }
 
     #[test]
@@ -1291,7 +1291,7 @@ mod tests {
         let labels: Vec<String> = SPEEDS.iter().map(|&s| speed_label(s)).collect();
         assert_eq!(labels[0], "1/s");
         assert_eq!(labels[8], "Instant");
-        assert_eq!(app().speed, Speed::PerSecond(30));
+        assert_eq!(app().speed, Speed::PerSecond(1));
     }
 
     /// Two points of the canvas, far enough apart to be a drag.
@@ -1399,7 +1399,7 @@ mod tests {
     #[test]
     fn a_click_that_closes_the_speed_list_draws_nothing() {
         let (ctx, mut app) = editing(&[]);
-        click_text(&ctx, &mut app, "30/s");
+        click_text(&ctx, &mut app, "1/s");
         assert!(egui::Popup::is_any_open(&ctx), "the list did not open");
         click(&ctx, &mut app, FROM);
         assert!(!egui::Popup::is_any_open(&ctx), "the list did not close");

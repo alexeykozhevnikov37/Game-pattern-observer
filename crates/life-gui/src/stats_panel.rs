@@ -23,7 +23,7 @@ pub enum PanelEvent {
 /// The colours of the five numbers of a history row, total first.
 const LINES: [[u8; 4]; 5] = [
     render::WHITE,
-    render::GREY,
+    render::YELLOW,
     render::GREEN,
     render::BLUE,
     render::RED,
