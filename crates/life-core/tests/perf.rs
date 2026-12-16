@@ -40,6 +40,24 @@
 //! is about a twentieth of the time. The rest is split roughly evenly between
 //! checking tracked objects against their next phase, matching masks around
 //! loose cells, and fingerprinting areas to find repeats.
+//!
+//! Measured 2026-12-17, after the big soup speed-ups. Old and new release
+//! builds were run in turn. Another process was compiling and testing for much
+//! of the time, so the strip and the huge soups are medians of three runs each
+//! with no build tool seen running, and the tiny soups are medians of all runs
+//! (eight old, seven new, 99 s to 332 s for the same work).
+//!
+//! | check                    | budget       | before                 | now                    |
+//! |--------------------------|--------------|------------------------|------------------------|
+//! | tiny_soups_throughput    | >= 2,000/s   | 123/s (162 s)          | 159/s (126 s)          |
+//! | huge_soup_fast           | <= 60 s      | 9.9 s                  | 3.3 s                  |
+//! | huge_soup_live_overhead  | <= 5x bare   | 22.8 s / 0.96 s bare   | 22.4 s / 1.11 s bare   |
+//! | settled_strip_step_time  | <= 1.0 ms    | 0.38 ms a step         | 0.55 ms a step         |
+//!
+//! `huge_soup_fast` is no longer comparable: no check starts in its 2,000
+//! steps now, so it times bare stepping only. It says nothing about the speed
+//! of checks. The calm step of the strip got slower, and so did bare stepping
+//! of the huge soup.
 
 use std::time::{Duration, Instant};
 
