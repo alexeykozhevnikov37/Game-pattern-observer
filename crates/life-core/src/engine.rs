@@ -1,8 +1,9 @@
 //! Unbounded B3/S23 universe stored as sparse 64×64 bit tiles.
 //!
 //! A tile holds one `u64` per row, bit `i` being column `i`. Only tiles with
-//! live cells are kept, and a step recomputes only the tiles that changed (or
-//! were edited) together with their eight neighbours.
+//! live cells are kept, and a step recomputes only the tiles that changed, the
+//! neighbours whose shared edge or corner changed with them, and the edited
+//! tiles with all eight neighbours.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -24,6 +25,9 @@ pub struct Universe {
     tiles: FxHashMap<TileCoord, Tile>,
     /// Tiles whose content the last step changed, sorted.
     changed: Vec<TileCoord>,
+    /// Tiles with a cell that changed in the last step or touches one that
+    /// did. Unsorted, with repeats.
+    woken: Vec<TileCoord>,
     /// Tiles edited since the last step.
     edited: FxHashSet<TileCoord>,
     generation: u64,
@@ -116,23 +120,14 @@ impl Universe {
 
     /// Advances the universe by one generation.
     pub fn step(&mut self) {
-        // A tile can differ from its present content only if it or one of its
-        // neighbours changed in the last step or has been edited since.
-        let mut active: Vec<TileCoord> = self
-            .changed
-            .iter()
-            .chain(&self.edited)
-            .flat_map(|&t| neighbourhood(t))
-            .collect();
-        active.sort_unstable();
-        active.dedup();
-
-        let updates: Vec<(TileCoord, Tile)> = active
+        let updates: Vec<(TileCoord, Tile)> = self
+            .active_tiles()
             .into_iter()
             .filter_map(|t| self.next_tile(t).map(|next| (t, next)))
             .collect();
 
         self.changed.clear();
+        self.woken.clear();
         self.edited.clear();
         for (t, next) in updates {
             let old = if next == EMPTY {
@@ -141,8 +136,10 @@ impl Universe {
                 self.tiles.insert(t, next)
             };
             self.population += count(&next);
-            self.population -= old.as_ref().map_or(0, count);
+            let old = old.unwrap_or(EMPTY);
+            self.population -= count(&old);
             self.changed.push(t);
+            wake(t, &old, &next, &mut self.woken);
         }
         self.generation += 1;
     }
@@ -248,6 +245,20 @@ impl Universe {
         best
     }
 
+    /// The tiles the next step recomputes, sorted. Every other tile stays as
+    /// it is.
+    fn active_tiles(&self) -> Vec<TileCoord> {
+        // A tile's next content depends on its own cells and the ring of cells
+        // around it. If none of those changed in the last step or has been
+        // edited since, the tile stays as it is. Edits are few, so they wake
+        // all neighbours without a look at where in the tile they are.
+        let edited = self.edited.iter().flat_map(|&t| neighbourhood(t));
+        let mut active: Vec<TileCoord> = self.woken.iter().copied().chain(edited).collect();
+        active.sort_unstable();
+        active.dedup();
+        active
+    }
+
     /// The next content of tile `t`, or `None` if it stays as it is.
     fn next_tile(&self, t: TileCoord) -> Option<Tile> {
         let around = neighbourhood(t).map(|n| self.tiles.get(&n));
@@ -300,6 +311,30 @@ pub(crate) fn next_row(
     let two_or_three = odd & !pair;
 
     two_or_three & (ones | mid.1)
+}
+
+/// Appends to `out` the tile `t`, which went from `old` to `next`, and those
+/// of its neighbours that touch a cell that changed.
+fn wake(t: TileCoord, old: &Tile, next: &Tile, out: &mut Vec<TileCoord>) {
+    const WEST: u64 = 1;
+    const EAST: u64 = 1 << 63;
+    let diff = |y: usize| old[y] ^ next[y];
+    let (top, bottom) = (diff(0), diff(SIZE - 1));
+    let sides = (0..SIZE).fold(0, |all, y| all | diff(y));
+    // In the order of `neighbourhood`.
+    let touched = [
+        top & WEST != 0,
+        top != 0,
+        top & EAST != 0,
+        sides & WEST != 0,
+        true,
+        sides & EAST != 0,
+        bottom & WEST != 0,
+        bottom != 0,
+        bottom & EAST != 0,
+    ];
+    let near = neighbourhood(t).into_iter().zip(touched);
+    out.extend(near.filter_map(|(n, touched)| touched.then_some(n)));
 }
 
 /// The 3×3 block of tiles around `t`, row by row, `t` itself in the middle.
@@ -611,7 +646,77 @@ mod tests {
         }
     }
 
+    /// A vertical blinker centred on `c` after one step: it has become
+    /// horizontal, so the two cells above and below `c` died and the two
+    /// beside it were born.
+    fn turned_blinker((x, y): Cell) -> Universe {
+        let mut u = Universe::from_cells([(x, y - 1), (x, y), (x, y + 1)]);
+        u.step();
+        u
+    }
+
+    #[test]
+    fn a_change_inside_a_tile_wakes_only_that_tile() {
+        assert_eq!(turned_blinker((30, 30)).active_tiles(), [(0, 0)]);
+        // One cell short of every edge.
+        assert_eq!(turned_blinker((2, 2)).active_tiles(), [(0, 0)]);
+        assert_eq!(turned_blinker((61, 61)).active_tiles(), [(0, 0)]);
+    }
+
+    #[test]
+    fn a_change_on_an_edge_wakes_the_tile_it_faces() {
+        assert_eq!(turned_blinker((1, 30)).active_tiles(), [(-1, 0), (0, 0)]);
+        assert_eq!(turned_blinker((62, 30)).active_tiles(), [(0, 0), (1, 0)]);
+        assert_eq!(turned_blinker((30, 1)).active_tiles(), [(0, -1), (0, 0)]);
+        assert_eq!(turned_blinker((30, 62)).active_tiles(), [(0, 0), (0, 1)]);
+    }
+
+    #[test]
+    fn a_change_in_a_corner_wakes_the_three_tiles_it_faces() {
+        // Three corners of a square: the fourth is born, in a tile's corner.
+        for (corner, (dx, dy)) in [
+            ((0, 0), (1, 1)),
+            ((63, 0), (-1, 1)),
+            ((0, 63), (1, -1)),
+            ((63, 63), (-1, -1)),
+        ] {
+            let (x, y) = corner;
+            let mut u = Universe::from_cells([(x + dx, y), (x, y + dy), (x + dx, y + dy)]);
+            u.step();
+            assert!(u.get(corner));
+            let mut expected = vec![(0, 0), (-dx, 0), (0, -dy), (-dx, -dy)];
+            expected.sort_unstable();
+            assert_eq!(u.active_tiles(), expected, "corner {corner:?}");
+        }
+    }
+
+    /// Gliders on all four courses, started at every offset that puts them
+    /// on another side of a tile corner, cross it as in the reference.
+    #[test]
+    fn gliders_cross_tile_corners_on_every_course() {
+        for (sx, sy) in [(1, 1), (-1, 1), (1, -1), (-1, -1)] {
+            for lane in -4..=4 {
+                let cells = glider(-8 + lane, -8).into_iter();
+                let mut u = Universe::from_cells(cells.map(|(x, y)| (x * sx, y * sy)));
+                assert_matches_naive(&mut u, 64);
+            }
+        }
+    }
+
     proptest! {
+        #[test]
+        fn matches_naive_with_edits_between_steps(
+            cells in vec((-70i32..70, -70i32..70), 0..300),
+            edits in vec(((-3i32..=3, -3i32..=3), any::<bool>(), 0usize..6), 1..20),
+        ) {
+            // Edits sit around the corner four tiles share.
+            let mut u = Universe::from_cells(cells);
+            for (c, alive, steps) in edits {
+                u.set(c, alive);
+                assert_matches_naive(&mut u, steps);
+            }
+        }
+
         #[test]
         fn matches_naive(
             cells in vec((-80i32..80, -80i32..80), 0..400),

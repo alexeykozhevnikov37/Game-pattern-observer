@@ -22,9 +22,19 @@
 //! | settled_strip_step_time  | <= 1.0 ms    | 1.5 ms a step        | 0.7 ms a step        |
 //! | huge_soup_live_overhead  | <= 5x bare   | 32.6 s, 94.8 s, 90.4 s | 29.1 s, 40.9 s, 66.3 s |
 //!
-//! In the calm part of the strip the engine's own step is now about 0.43 ms of
-//! the 0.7 ms, and the classifier about 0.28 ms: going through all objects to
-//! age them, comparing recorded tiles, and judging the ships.
+//! In the calm part of the strip the engine's own step was then about 0.43 ms
+//! of the 0.7 ms, and the classifier about 0.28 ms: going through all objects
+//! to age them, comparing recorded tiles, and judging the ships.
+//!
+//! Measured 2026-12-16, after a changed tile wakes a neighbour only when the
+//! edge or corner they share changed. Old and new were run in turn; medians of
+//! the three rounds of four in which the machine was quiet.
+//!
+//! | check                    | budget       | before               | now                  |
+//! |--------------------------|--------------|----------------------|----------------------|
+//! | settled_strip_step_time  | <= 1.0 ms    | 0.58 ms a step       | 0.38 ms a step       |
+//! | huge_soup_fast           | <= 60 s      | 11.1 s               | 10.3 s               |
+//! | huge_soup_live_overhead  | <= 5x bare   | 26.4 s / 1.20 s bare | 27.2 s / 1.05 s bare |
 //!
 //! Two budgets are still missed. In the huge live soup the engine's own step
 //! is about a twentieth of the time. The rest is split roughly evenly between
