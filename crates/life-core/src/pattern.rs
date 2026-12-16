@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::next_row;
 use crate::rle::{self, RleError};
+use crate::safety::{DIRECTIONS, Extents, extents_of, project};
 use crate::shape::{bbox, normalize, orientations, translate};
 use crate::{Cell, PERIOD_LIMIT, Rect};
 
@@ -69,6 +70,8 @@ pub struct Periodic {
     pub key: PatternKey,
     /// The box holding every phase, so it is not rebuilt per call.
     union_box: Rect,
+    /// The extents of each of `phases`, for the same reason.
+    extents: Vec<Extents>,
 }
 
 impl Periodic {
@@ -85,6 +88,7 @@ impl Periodic {
             dy,
             key: PatternKey::of_phases(&phases),
             union_box: bbox(&phases.concat()).expect("a periodic pattern has live cells"),
+            extents: phases.iter().map(|cells| extents_of(cells)).collect(),
             phases,
         }
     }
@@ -107,6 +111,21 @@ impl Periodic {
             &self.phases[(age % period) as usize],
             (laps * self.dx, laps * self.dy),
         )
+    }
+
+    /// How far the cells `age` ticks after the tested shape reach along each
+    /// of [`DIRECTIONS`]: the extents of [`Self::cells_at`], without the cells.
+    pub fn extents_at(&self, age: u64) -> Extents {
+        let period = u64::from(self.period);
+        let laps = (age / period) as i32;
+        let moved = (laps * self.dx, laps * self.dy);
+        let mut extents = self.extents[(age % period) as usize];
+        for ((min, max), u) in extents.iter_mut().zip(DIRECTIONS) {
+            let by = project(moved, u);
+            *min += by;
+            *max += by;
+        }
+        extents
     }
 
     /// For a ship, the bounding box of its cells at `age`; for anything else,
@@ -343,6 +362,27 @@ mod tests {
     fn size_at(p: &Periodic, age: u64) -> (i32, i32) {
         let b = p.boundary_at(age);
         (b.width(), b.height())
+    }
+
+    #[test]
+    fn extents_match_the_cells() {
+        use crate::catalogue::Catalogue;
+        use crate::safety::extents_of;
+
+        // Every catalogue pattern in all 8 orientations.
+        let mut checked = 0;
+        for k in Catalogue::builtin().keys() {
+            for cells in orientations(&from_key(k).phases[0]) {
+                let Verdict::Periodic(p) = solo(&normalize(&cells).0) else {
+                    panic!("a catalogue pattern is periodic");
+                };
+                for age in 0..3 * u64::from(p.period) {
+                    assert_eq!(p.extents_at(age), extents_of(&p.cells_at(age)), "age {age}");
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 8 * 40, "{checked} orientations checked");
     }
 
     #[test]

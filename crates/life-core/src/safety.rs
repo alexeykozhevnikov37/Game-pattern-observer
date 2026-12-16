@@ -43,6 +43,44 @@ pub(crate) fn project((x, y): Cell, u: (i32, i32)) -> i32 {
     x * u.0 + y * u.1
 }
 
+/// The smallest and largest position of a set of cells along each of
+/// [`DIRECTIONS`], in that order.
+pub type Extents = [(i32, i32); 8];
+
+/// The extents of `cells`, of which there must be at least one.
+pub fn extents_of(cells: &[Cell]) -> Extents {
+    DIRECTIONS.map(|u| {
+        let along = || cells.iter().map(|&c| project(c, u));
+        let min = along().min().expect("extents of no cells");
+        (min, along().max().expect("extents of no cells"))
+    })
+}
+
+/// [`is_safe`] for a ship given by the extents of its phases: `upcoming[k]`
+/// are those of its cells after `k` ticks, one entry per phase.
+pub fn is_safe_extents(
+    upcoming: &[Extents],
+    d: (i32, i32),
+    others_max: &dyn Fn((i32, i32)) -> Option<i32>,
+) -> bool {
+    let period = upcoming.len() as i32;
+    if period == 0 || period % 2 != 0 {
+        return false;
+    }
+    // As in `is_safe`: only the cell of each phase nearest the line matters.
+    let holds = |i: usize, u: (i32, i32), max: i32| {
+        upcoming
+            .iter()
+            .zip(0..)
+            .all(|(extents, k)| extents[i].0 - (max + (k + 1) / 2) >= required_gap(u))
+    };
+    DIRECTIONS
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, u)| project(d, u) == period / 2)
+        .any(|(i, u)| others_max(u).is_none_or(|max| holds(i, u, max)))
+}
+
 pub fn is_safe(
     upcoming: &[Vec<Cell>],
     d: (i32, i32),
@@ -87,10 +125,18 @@ mod tests {
         }
     }
 
+    /// The verdict by cells, after checking that the verdict by extents agrees.
     fn safe(body: &str, others_max: &dyn Fn((i32, i32)) -> Option<i32>) -> bool {
         let p = ship(body);
         let upcoming: Vec<Vec<Cell>> = (0..u64::from(p.period)).map(|k| p.cells_at(k)).collect();
-        is_safe(&upcoming, (p.dx, p.dy), others_max)
+        let extents: Vec<Extents> = (0..u64::from(p.period)).map(|k| p.extents_at(k)).collect();
+        let by_cells = is_safe(&upcoming, (p.dx, p.dy), others_max);
+        assert_eq!(
+            is_safe_extents(&extents, (p.dx, p.dy), others_max),
+            by_cells,
+            "{body}"
+        );
+        by_cells
     }
 
     #[test]
