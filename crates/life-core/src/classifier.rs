@@ -23,7 +23,8 @@
 //!
 //! Work per tick: objects that are not still lifes are checked every tick;
 //! still lifes only when a cell within two cells of them changed, or, until
-//! they have stood once, when a tile around them changed. Neither is checked while
+//! they have stood once, when a tile around them changed. Which cells changed is
+//! looked up only for an awake one. Neither is checked while
 //! it *sleeps* (sleeping patterns design of 2026-12-16): every tile within two
 //! cells of it has a recording ([`crate::sleep`]) of one full cycle, taken
 //! while the object was awake, and still follows it. A sleeping oscillator's
@@ -682,12 +683,8 @@ impl Classifier {
         let mut woken: Vec<u64> = u.changed_tiles().iter().flat_map(near).collect();
         woken.sort_unstable();
         woken.dedup();
-        // A cell-woken still life is tile-woken too: the changed cell lies in
-        // one of its halo tiles.
-        let cell_woken = self.woken_stills(u);
-        // All go through the objects in the order of their ids.
+        // Goes through the objects in the order of their ids.
         let mut woken = woken.into_iter().peekable();
-        let mut cell_woken = cell_woken.into_iter().peekable();
 
         let mut moved: Vec<u64> = Vec::new();
         let mut failed: Vec<u64> = Vec::new();
@@ -695,7 +692,6 @@ impl Classifier {
         let mut zone_stills: Vec<u64> = Vec::new();
         for o in self.objects.values_mut() {
             let wakes = woken.next_if_eq(&o.id).is_some();
-            let cell_wakes = cell_woken.next_if_eq(&o.id).is_some();
             if o.asleep {
                 o.age += 1;
                 o.tracked += 1;
@@ -714,8 +710,10 @@ impl Classifier {
             o.age += 1;
             o.tracked += 1;
             // A still life that has stood and has no changed cell in its
-            // reach stands as it did: its mask reads nothing outside it.
-            if !still || cell_wakes || (wakes && !o.stood) {
+            // reach stands as it did: its mask reads nothing outside it. A
+            // changed cell in its reach lies in one of its halo tiles, so only
+            // a tile-woken one, awake, is looked at cell by cell.
+            if !still || (wakes && (!o.stood || changed_in_reach(o, u))) {
                 if !o.stands(u, &get) {
                     failed.push(o.id);
                     continue;
@@ -775,31 +773,17 @@ impl Classifier {
 
     /// The ids, sorted and without repeats, of the still lifes with a cell
     /// changed by the last step inside `boundary().expand(2)`, as far as
-    /// their masks reach.
+    /// their masks reach. Only for tests: it puts [`changed_in_reach`], which
+    /// `verify` asks of single awake still lifes, to every one near a change.
+    #[cfg(test)]
     fn woken_stills(&self, u: &Universe) -> Vec<u64> {
-        let mut woken = Vec::new();
-        for (&t, rows) in u.changed_tiles().iter().zip(u.changed_rows()) {
-            let Some(ids) = self.still_near.get(&t) else {
-                continue;
-            };
-            let (left, top) = (t.0 * 64, t.1 * 64);
-            for &id in ids {
-                // The reach, clipped to the tile, in its own coordinates.
-                let b = self.objects[&id].boundary().expand(2);
-                let (x0, x1) = ((b.x0 - left).max(0), (b.x1 - left).min(63));
-                let (y0, y1) = ((b.y0 - top).max(0), (b.y1 - top).min(63));
-                if x0 > x1 || y0 > y1 {
-                    continue;
-                }
-                let columns = (u64::MAX >> (63 - (x1 - x0))) << x0;
-                if rows[y0 as usize..=y1 as usize]
-                    .iter()
-                    .any(|r| r & columns != 0)
-                {
-                    woken.push(id);
-                }
-            }
-        }
+        let near = |t| self.still_near.get(t).into_iter().flatten().copied();
+        let mut woken: Vec<u64> = u
+            .changed_tiles()
+            .iter()
+            .flat_map(near)
+            .filter(|id| changed_in_reach(&self.objects[id], u))
+            .collect();
         woken.sort_unstable();
         woken.dedup();
         woken
@@ -1233,6 +1217,29 @@ impl<'a> Frontier<'a> {
 /// The tile holding a cell (see [`TileCoord`]).
 fn tile_of((x, y): Cell) -> TileCoord {
     (x >> 6, y >> 6)
+}
+
+/// Whether the last step of `u` flipped a cell inside
+/// `o.boundary().expand(2)`, as far as its mask reaches.
+fn changed_in_reach(o: &Object, u: &Universe) -> bool {
+    let b = o.boundary().expand(2);
+    let (changed, rows) = (u.changed_tiles(), u.changed_rows());
+    let (t0, t1) = (tile_of((b.x0, b.y0)), tile_of((b.x1, b.y1)));
+    (t0.1..=t1.1).any(|ty| {
+        (t0.0..=t1.0).any(|tx| {
+            let Ok(i) = changed.binary_search(&(tx, ty)) else {
+                return false;
+            };
+            // The reach, clipped to the tile, in its own coordinates.
+            let (left, top) = (tx * 64, ty * 64);
+            let (x0, x1) = ((b.x0 - left).max(0), (b.x1 - left).min(63));
+            let (y0, y1) = ((b.y0 - top).max(0), (b.y1 - top).min(63));
+            let columns = (u64::MAX >> (63 - (x1 - x0))) << x0;
+            rows[i][y0 as usize..=y1 as usize]
+                .iter()
+                .any(|r| r & columns != 0)
+        })
+    })
 }
 
 /// The cells set in the rows of tile `t`.

@@ -122,17 +122,25 @@ impl Universe {
 
     /// Advances the universe by one generation.
     pub fn step(&mut self) {
-        let updates: Vec<(TileCoord, Tile)> = self
-            .active_tiles()
-            .into_iter()
-            .filter_map(|t| self.next_tile(t).map(|next| (t, next)))
-            .collect();
+        // Both buffers of the last step are used again. The next content of each
+        // changed tile is put in `diffs` and turned into the difference there.
+        let (mut changed, mut diffs) = (
+            std::mem::take(&mut self.changed),
+            std::mem::take(&mut self.diffs),
+        );
+        changed.clear();
+        diffs.clear();
+        for t in self.active_tiles() {
+            if let Some(next) = self.next_tile(t) {
+                changed.push(t);
+                diffs.push(next);
+            }
+        }
 
-        self.changed.clear();
-        self.diffs.clear();
         self.woken.clear();
         self.edited.clear();
-        for (t, next) in updates {
+        for (&t, rows) in changed.iter().zip(&mut diffs) {
+            let next = *rows;
             let old = if next == EMPTY {
                 self.tiles.remove(&t)
             } else {
@@ -141,10 +149,12 @@ impl Universe {
             self.population += count(&next);
             let old = old.unwrap_or(EMPTY);
             self.population -= count(&old);
-            self.changed.push(t);
-            self.diffs.push(std::array::from_fn(|y| old[y] ^ next[y]));
+            for (d, o) in rows.iter_mut().zip(&old) {
+                *d ^= o;
+            }
             wake(t, &old, &next, &mut self.woken);
         }
+        (self.changed, self.diffs) = (changed, diffs);
         self.generation += 1;
     }
 
@@ -538,6 +548,16 @@ mod tests {
                 assert!((0..64).all(|y| rows[y] == old[y] ^ new[y]), "tile {t:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_step_without_changes_leaves_nothing_of_the_step_before() {
+        let mut u = Universe::from_cells([(0, 0), (1, 0)]);
+        u.step();
+        assert_eq!(u.changed_tiles(), [(0, 0)]);
+        u.step();
+        assert!(u.changed_tiles().is_empty());
+        assert!(u.changed_rows().is_empty());
     }
 
     #[test]

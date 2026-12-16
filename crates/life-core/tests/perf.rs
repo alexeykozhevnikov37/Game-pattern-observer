@@ -58,6 +58,19 @@
 //! steps now, so it times bare stepping only. It says nothing about the speed
 //! of checks. The calm step of the strip got slower, and so did bare stepping
 //! of the huge soup.
+//!
+//! Both were fixed the same day: only awake still lifes are looked at cell by
+//! cell, and a step reuses the buffers of the last one. Medians of three runs
+//! of the fixed build alone, with nothing else building; the old and before-fix
+//! figures of the strip are those above.
+//!
+//! | check                    | budget       | now                     |
+//! |--------------------------|--------------|-------------------------|
+//! | settled_strip_step_time  | <= 1.0 ms    | 0.37 ms a step          |
+//! | huge_soup_live_overhead  | <= 5x bare   | 21.5 s / 0.62 s bare    |
+//!
+//! The ratio of the huge soup is higher than before (about 35x) because bare
+//! stepping got faster.
 
 use std::time::{Duration, Instant};
 
