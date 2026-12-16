@@ -777,9 +777,14 @@ impl Classifier {
     /// Shows the observer the loose cells and tracks the patterns it finds.
     fn find_unknown(&mut self, u: &Universe) {
         let mut areas: BTreeMap<AreaCoord, AreaBits> = BTreeMap::new();
-        // No dirty tile is recorded, so the tables say all about these.
         let (owned, settled, records) = (&self.owned, &self.settled_cells, &self.records);
         self.dirty.retain(|&t| {
+            // A recorded tile can get here when an object destroyed on this
+            // step was due to enter it. Nothing in it is to be seen, and the
+            // tables do not hold its sleeping oscillators.
+            if records.is_recorded(t) {
+                return false;
+            }
             let seen = settled.left_in(u, t);
             if seen == EMPTY {
                 return false;
@@ -1671,6 +1676,24 @@ mod tests {
         let (_, c) = run(cells, SETTLED_AFTER as u32 + 10);
         assert_eq!(asleep(&c), 2);
         assert!(c.records.is_recorded((1, 0)));
+    }
+
+    #[test]
+    fn a_recorded_tile_made_dirty_is_not_shown_to_the_observer() {
+        // A neighbour destroyed on the step it would have entered a recorded
+        // tile leaves that tile dirty, with nothing in it changed.
+        let (mut u, mut c) = run(at(BLINKER, 10, 10), SETTLED_AFTER as u32 + 5);
+        assert_eq!(asleep(&c), 1);
+        let blinker = ids(&c, BLINKER);
+        c.dirty.insert((0, 0));
+        for _ in 0..2 * PERIOD_LIMIT {
+            tick(&mut u, &mut c);
+            assert!(!c.dirty.contains(&(0, 0)), "at {}", u.generation());
+            assert!(c.loose_repeats(), "at {}", u.generation());
+        }
+        assert_eq!(ids(&c, BLINKER), blinker, "found again");
+        assert_eq!(asleep(&c), 1);
+        assert_eq!(c.detected().values().sum::<u64>(), 1);
     }
 
     #[test]
