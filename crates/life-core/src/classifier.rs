@@ -107,6 +107,9 @@ pub struct Object {
     /// fitted. Until then a still life is checked whenever a tile around it
     /// changed.
     stood: bool,
+    /// `want_zone` has been called for it: from then on every tile of its
+    /// zone is recorded or wanted.
+    zone_asked: bool,
 }
 
 impl Object {
@@ -552,8 +555,15 @@ impl Classifier {
     }
 
     /// Asks for recordings of the tiles of object `id`'s zone that have none.
+    /// Once is enough for as long as it lives: a tile stops being wanted only
+    /// when it is recorded, and a recording dropped near it is wanted again.
     fn want_zone(&mut self, id: u64) {
-        for t in self.objects[&id].halo_tiles() {
+        let o = self
+            .objects
+            .get_mut(&id)
+            .expect("an object that wants its zone");
+        o.zone_asked = true;
+        for t in o.halo_tiles() {
             if !self.records.is_recorded(t) {
                 self.wanted.insert(t);
             }
@@ -711,8 +721,8 @@ impl Classifier {
             }
             if o.tracked == SETTLED_AFTER {
                 settled.push(o.id);
-            } else if still && wakes && o.is_settled() {
-                // Checked or not, it asks for its zone as before.
+            } else if still && wakes && o.is_settled() && !o.zone_asked {
+                // Checked or not, it asks for its zone.
                 zone_stills.push(o.id);
             }
         }
@@ -907,6 +917,7 @@ impl Classifier {
             safe_for: None,
             asleep: false,
             stood,
+            zone_asked: false,
         };
         for c in o.cells() {
             self.owner.insert(c, id);
@@ -1810,6 +1821,35 @@ mod tests {
             never_stood > 0,
             "no still life was tracked without having stood"
         );
+    }
+
+    #[test]
+    fn an_asked_zone_stays_recorded_or_wanted_in_soups() {
+        let mut asked = 0;
+        for (i, cells) in soups().into_iter().enumerate() {
+            let mut u = Universe::from_cells(cells);
+            let mut c = Classifier::new(builtin(), 10);
+            c.observe(&mut u);
+            for _ in 0..8_000 {
+                if c.settled() {
+                    break;
+                }
+                tick(&mut u, &mut c);
+                let at = u.generation();
+                let stills = c.objects().filter(|o| o.is_still() && !o.asleep);
+                for o in stills.filter(|o| o.zone_asked) {
+                    asked += 1;
+                    for t in o.halo_tiles() {
+                        assert!(
+                            c.wanted.contains(&t) || c.records.is_recorded(t),
+                            "tile {t:?} of {} in soup {i} at {at}",
+                            o.id
+                        );
+                    }
+                }
+            }
+        }
+        assert!(asked > 0, "no still life asked for its zone");
     }
 
     /// A block whose object is moved one cell right of its cells, so that its
