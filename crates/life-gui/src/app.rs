@@ -1202,13 +1202,8 @@ mod tests {
         assert!(message.contains(&path), "{message}");
         assert!(message.contains("expected value at line 1"), "{message}");
         assert!(!app.naming_enabled);
-        assert!(
-            app.catalogue
-                .read()
-                .unwrap()
-                .name_of(&life_core::pattern::PatternKey::from_rle("2o$2o!").unwrap())
-                .is_some()
-        );
+        // No names at all, rather than a stand-in for the user's catalogue.
+        assert!(app.catalogue.read().unwrap().entries().is_empty());
     }
 
     #[test]
@@ -1688,10 +1683,15 @@ mod tests {
         assert_eq!(picked(&app), Some(&key("2o$2o!")));
     }
 
-    /// A catalogue saved in a temporary directory, and an app using it.
+    /// A copy of the reference catalogue in a temporary directory, and an app using it.
     fn saved_app() -> (tempfile::TempDir, std::path::PathBuf, App) {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = dir.path().join("catalogue.json");
+        let seed = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/catalogue_etalon.json"
+        );
+        std::fs::copy(seed, &path).expect("seeded");
         let app = App::with_catalogue(Catalogue::load(&path));
         (dir, path, app)
     }
