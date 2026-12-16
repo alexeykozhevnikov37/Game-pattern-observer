@@ -339,12 +339,14 @@ table, then the total table of every run with the same parameters.
 **Running**
 
 - Soups run in parallel, one soup per worker at a time.
-- Live classification is off. The engine watches only the total cell count;
-  when it becomes steady or repeating, the full classifier runs once. If the
-  stop rule (section 8) holds, the soup is finished and counted; otherwise it
-  continues. A check lasts long enough to observe and record an unknown pattern
-  of period 60. A periodic fallback check guarantees a settled soup is noticed
-  even if the cheap signal misses it **(call)**.
+- Live classification is off. The engine watches only the total cell count.
+  When the count repeats with some period of at most 840 ticks, it is watched
+  for as long again; if it still repeats, the full classifier runs once. If the
+  stop rule (section 8) holds, the soup is finished and counted; otherwise the
+  count is watched afresh. A check lasts long enough to observe and record an
+  unknown pattern of period 60. A soup with no live cells is checked at once. A
+  settled soup whose count never repeats within 840 ticks reaches the step
+  limit and is then run live, so its result is still the GUI's **(call)**.
 - The stop tick may be somewhat later than in the GUI; the final census must
   be the same.
 - Headless applies exactly the same eviction rule as the GUI, including the
@@ -387,7 +389,7 @@ table, then the total table of every run with the same parameters.
 - Crate layout (suggested: a core library plus `gui` and `headless`
   binaries), threading between simulation and UI, tile size tuning, hashing.
 - Exact safety margin for section 7 and its proof by test.
-- The cheap "settled" signal in headless and the fallback interval.
+- The cheap "settled" signal in headless.
 - Speed-slider steps, zoom steps, grid visibility threshold when cells are
   very small, maximum template sizes.
 - Exact JSON schemas for catalogue and statistics.

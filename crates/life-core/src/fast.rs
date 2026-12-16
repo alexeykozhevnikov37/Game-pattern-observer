@@ -1,15 +1,22 @@
-//! The headless strategy (spec §10, plan decision 9).
+//! The headless strategy (spec §10, big soup speed-ups plan, Task 1).
 //!
-//! The bare universe is stepped while only its population is watched. A
-//! *check* attaches a fresh classifier, carrying forward the ships evicted by
-//! earlier checks, and watches until the stop rule holds or the check is
-//! abandoned. A check starts at generation 0, when the population has
-//! repeated with lag 60 for 60 ticks (tested every 16 ticks, and not within
-//! 256 ticks of a failed check), and in any case 2,048 ticks after the last
-//! check ended. A check is abandoned if loose cells remain once it has
-//! watched 128 ticks, or 256 if every area holding them repeats, so that a
-//! pattern of period 60 can still be found; while there are none it keeps watching, since only ages
-//! (confirmation, phase combinations, ship safety) are then missing.
+//! The bare universe is stepped while only its population is watched, with the
+//! cells of the ships evicted by earlier checks added. For a period `p`, a
+//! *window* is the whole periods that cover at least 60 ticks. The population
+//! *tallies* at `p` when each of the last two windows of populations equals the
+//! one `p` ticks before it: the first window diagnoses the period, the second
+//! watches it. A *check* attaches a fresh classifier, carrying forward the
+//! evicted ships, and watches until the stop rule holds or the check is
+//! abandoned. A check starts when nothing is alive, or when the population
+//! tallies at some period up to 840 (tested every 16 ticks). A check is
+//! abandoned if loose cells remain once it has watched 128 ticks, or 256 if
+//! every area holding them repeats, so that a pattern of period 60 can still be
+//! found; while there are none it keeps watching, since only ages
+//! (confirmation, phase combinations, ship safety) are then missing. After an
+//! abandoned check the populations are collected afresh.
+//!
+//! A settled plane whose population does not repeat within 840 ticks gets no
+//! check: it reaches the step limit and is run again live.
 //!
 //! A check starts with no history, so it can only settle later than a live
 //! run would: every object starts unconfirmed and every pair of neighbouring
@@ -24,18 +31,15 @@ use crate::pattern::PatternKey;
 use crate::sim::{EVICT_DELAY, Outcome, RunResult, run_live_with_limit};
 use crate::{Cell, STEP_LIMIT, Universe};
 
-/// The lag at which the population must repeat.
-const LAG: usize = 60;
-/// For how many consecutive ticks it must repeat at that lag.
-const REPEAT_SPAN: usize = 60;
-/// Populations kept: enough to compare the last span with the one before.
-const HISTORY: usize = LAG + REPEAT_SPAN;
-/// The signal is tested on generations that are a multiple of this.
-const SIGNAL_EVERY: u64 = 16;
-/// Ticks after a failed check during which the signal starts no check.
-const FAILED_BLOCK: u64 = 256;
-/// Ticks after the last check after which one starts anyway.
-const FALLBACK: u64 = 2_048;
+/// The longest population period looked for: a multiple of every period up to
+/// 8 and of 14, 15, 30 and 60.
+const MAX_PERIOD: usize = 840;
+/// The fewest ticks a window of the population covers.
+const SPAN: usize = 60;
+/// The tally is tested on generations that are a multiple of this.
+const TEST_EVERY: u64 = 16;
+/// Populations kept: two windows of the longest period, and the period before.
+const HISTORY: usize = 3 * MAX_PERIOD;
 /// Ticks a check watches before it gives up on loose cells, if they do not seem
 /// to be turning into patterns. By then a settled plane repeats everywhere.
 const CHECK_TICKS: u64 = 128;
@@ -92,6 +96,17 @@ pub fn run_fast_checks_only(
     index: PatternIndex,
     limit: u64,
 ) -> (RunResult, PatternIndex) {
+    let (result, index, _) = run_recording_checks(cells, index, limit);
+    (result, index)
+}
+
+/// [`run_fast_checks_only`], also returning the generations each check started
+/// and ended on.
+fn run_recording_checks(
+    cells: &[Cell],
+    index: PatternIndex,
+    limit: u64,
+) -> (RunResult, PatternIndex, Vec<(u64, u64)>) {
     let mut u = Universe::from_cells(cells.iter().copied());
     let initial_population = u.population();
     let mut carry = Carry {
@@ -99,32 +114,29 @@ pub fn run_fast_checks_only(
         evicted: BTreeMap::new(),
         evicted_cells: 0,
     };
-    let mut history: VecDeque<u64> = VecDeque::with_capacity(HISTORY + 1);
-    let (outcome, census) = 'run: loop {
-        if let Some(end) = check(&mut u, &mut carry, limit) {
-            break end;
+    let mut checks = Vec::new();
+    let mut history: VecDeque<u64> = VecDeque::with_capacity(HISTORY);
+    history.push_back(initial_population);
+    let (outcome, census) = loop {
+        if u.generation() >= limit {
+            break (Outcome::StepLimit, Census::new());
         }
-        // Every check that does not end the run has failed.
-        let ended = u.generation();
-        history.clear();
-        history.push_back(u.population() + carry.evicted_cells);
-        loop {
-            if u.generation() >= limit {
-                break 'run (Outcome::StepLimit, Census::new());
+        if due(u.population(), u.generation(), &history) {
+            let start = u.generation();
+            let end = check(&mut u, &mut carry, limit);
+            checks.push((start, u.generation()));
+            if let Some(end) = end {
+                break end;
             }
-            u.step();
-            if history.len() == HISTORY {
-                history.pop_front();
-            }
+            history.clear();
             history.push_back(u.population() + carry.evicted_cells);
-            let since = u.generation() - ended;
-            let signal = u.generation().is_multiple_of(SIGNAL_EVERY)
-                && since >= FAILED_BLOCK
-                && repeats(&history);
-            if signal || since >= FALLBACK {
-                break;
-            }
+            continue;
         }
+        u.step();
+        if history.len() == HISTORY {
+            history.pop_front();
+        }
+        history.push_back(u.population() + carry.evicted_cells);
     };
     let result = RunResult {
         outcome,
@@ -132,13 +144,33 @@ pub fn run_fast_checks_only(
         census,
         initial_population,
     };
-    (result, carry.index)
+    (result, carry.index, checks)
 }
 
-/// True if the last [`REPEAT_SPAN`] populations equal those [`LAG`] ticks
-/// before them.
-fn repeats(history: &VecDeque<u64>) -> bool {
-    history.len() == HISTORY && (0..REPEAT_SPAN).all(|i| history[i] == history[i + LAG])
+/// The whole periods of `p` ticks that cover at least [`SPAN`] ticks.
+fn window(p: usize) -> usize {
+    p * SPAN.div_ceil(p)
+}
+
+/// The smallest period up to [`MAX_PERIOD`] at which each of the last two
+/// windows of populations equals the one a period before it. `history` has the
+/// oldest first.
+fn tallies(history: &VecDeque<u64>) -> Option<usize> {
+    let len = history.len();
+    (1..=MAX_PERIOD).find(|&p| {
+        let compared = 2 * window(p);
+        // Newest first, so a mismatch ends the period early.
+        compared + p <= len
+            && (len - compared..len)
+                .rev()
+                .all(|i| history[i] == history[i - p])
+    })
+}
+
+/// Whether a check starts now. `population` counts the cells alive on the
+/// plane; `history` has the evicted cells added.
+fn due(population: u64, generation: u64, history: &VecDeque<u64>) -> bool {
+    population == 0 || (generation.is_multiple_of(TEST_EVERY) && tallies(history).is_some())
 }
 
 /// Watches `u` from its current generation with a fresh classifier. Returns
@@ -222,7 +254,90 @@ mod tests {
     fn empty_and_block() {
         assert_same(&fast(&[]), &live(&[]));
         let block = at(BLOCK, 3, -7);
-        assert_same(&fast(&block), &live(&block));
+        let (a, b) = (live(&block), fast(&block));
+        assert_eq!((b.outcome, &b.census), (a.outcome, &a.census));
+        assert_eq!(b.initial_population, a.initial_population);
+        // The population tallies from generation 120; the next test of it is
+        // at 128, and the check confirms the block one tick in.
+        assert_eq!(b.generation, 129);
+    }
+
+    #[test]
+    fn window_is_whole_periods_of_at_least_sixty_ticks() {
+        assert_eq!(
+            [
+                window(1),
+                window(7),
+                window(14),
+                window(60),
+                window(61),
+                window(840)
+            ],
+            [60, 63, 70, 60, 61, 840]
+        );
+    }
+
+    #[test]
+    fn a_constant_population_tallies_after_two_windows() {
+        let mut h: VecDeque<u64> = std::iter::repeat_n(5, 120).collect();
+        assert_eq!(tallies(&h), None); // 119 comparisons
+        h.push_back(5);
+        assert_eq!(tallies(&h), Some(1));
+    }
+
+    #[test]
+    fn a_period_of_fourteen_is_diagnosed() {
+        let pop = |t: u64| 20 + (t % 14) * (t % 14);
+        let h: VecDeque<u64> = (0..14 + 140).map(pop).collect();
+        assert_eq!(tallies(&h), Some(14));
+        let short: VecDeque<u64> = (0..14 + 139).map(pop).collect();
+        assert_eq!(tallies(&short), None);
+    }
+
+    #[test]
+    fn one_odd_value_in_the_watch_voids_the_diagnosis() {
+        let mut h: VecDeque<u64> = std::iter::repeat_n(5, 121).collect();
+        h[100] = 6;
+        assert_eq!(tallies(&h), None);
+    }
+
+    #[test]
+    fn a_check_is_due_on_an_empty_plane_or_a_tally_on_a_multiple_of_sixteen() {
+        let steady: VecDeque<u64> = std::iter::repeat_n(15, 121).collect(); // 5 live + 10 evicted
+        let young: VecDeque<u64> = std::iter::repeat_n(15, 50).collect();
+        assert!(due(0, 7, &young)); // nothing alive, whatever the history says
+        assert!(!due(5, 16, &young));
+        assert!(due(5, 128, &steady));
+        assert!(!due(5, 129, &steady));
+    }
+
+    #[test]
+    fn a_soup_that_dies_ends_at_once() {
+        let cells = [(0, 0), (1, 0)];
+        assert_same(&fast(&cells), &live(&cells)); // both settle at generation 1
+    }
+
+    #[test]
+    fn a_glider_on_its_way_does_not_end_the_run() {
+        // The population is constant for 1,600 ticks before the glider hits.
+        let d = 400;
+        let mut cells = at(GLIDER, 0, 0);
+        cells.extend(at(BLOCK, 2 + d + 3, 2 + d));
+        let (a, b) = (live(&cells), fast(&cells));
+        assert_eq!((b.outcome, &b.census), (a.outcome, &a.census));
+        assert!(b.generation >= a.generation);
+    }
+
+    #[test]
+    fn an_abandoned_check_empties_the_history() {
+        let d = 400;
+        let mut cells = at(GLIDER, 0, 0);
+        cells.extend(at(BLOCK, 2 + d + 3, 2 + d));
+        let (_, _, checks) = run_recording_checks(&cells, builtin(), STEP_LIMIT);
+        assert!(checks.len() >= 2, "checks {checks:?}");
+        for pair in checks.windows(2) {
+            assert!(pair[1].0 >= pair[0].1 + 120, "checks {checks:?}");
+        }
     }
 
     #[test]
@@ -293,21 +408,16 @@ mod tests {
     }
 
     #[test]
-    fn fallback_catches_odd_period() {
-        // Alone, the check at generation 0 finds it.
-        let r = fast(&tumbler());
-        assert_eq!(r.outcome, Outcome::Settled);
-        assert!(r.generation < 2_300, "settled at {}", r.generation);
-
-        // Beside debris that outlasts the first check, a p14 population never
-        // repeats with lag 60, so only the fallback check can find it.
+    fn a_period_of_fourteen_needs_no_fallback() {
+        // Beside debris, the population has period 14, which the diagnosis
+        // finds itself.
         let mut cells = translate(&tumbler(), (-300, 0));
         cells.extend(at(R_PENTOMINO, 0, 0));
         let (a, b) = (live(&cells), fast(&cells));
         println!("live {} fast {}", a.generation, b.generation);
         assert_eq!(b.outcome, Outcome::Settled);
         assert!(
-            (2_048..2_300).contains(&b.generation),
+            b.generation <= a.generation + 400,
             "settled at {}",
             b.generation
         );
@@ -354,7 +464,7 @@ mod tests {
         cells.extend(at(&mold, 5, 11));
         let (r, _) = run_fast(&cells, PatternIndex::default());
         assert_eq!(r.outcome, Outcome::Settled);
-        assert!(r.generation <= 256, "settled at {}", r.generation);
+        assert!(r.generation <= 600, "settled at {}", r.generation);
         let key = |body: &str| PatternKey::from_rle(body).unwrap();
         assert_eq!(r.census, Census::from([(key(&slow), 1), (key(&mold), 1)]));
     }
