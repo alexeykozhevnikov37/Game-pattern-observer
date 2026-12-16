@@ -13,6 +13,7 @@ pub mod rng;
 pub mod safety;
 pub mod shape;
 pub mod sim;
+mod sleep;
 pub mod soup;
 pub mod stats;
 
