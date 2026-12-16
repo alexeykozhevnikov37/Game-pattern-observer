@@ -233,6 +233,9 @@ impl CellSet {
 pub struct Classifier {
     /// Tracked objects by id; ids grow in creation order.
     objects: BTreeMap<u64, Object>,
+    /// The objects shaped like ships, confirmed or not, so that judging them
+    /// does not mean going through everything else.
+    ships: BTreeSet<u64>,
     /// Cell → id of the object owning it. Only looked up, never iterated.
     owner: FxHashMap<Cell, u64>,
     /// The cells in `owner`.
@@ -297,6 +300,7 @@ impl Classifier {
     ) -> Self {
         Classifier {
             objects: BTreeMap::new(),
+            ships: BTreeSet::new(),
             owner: FxHashMap::default(),
             owned: CellSet::default(),
             settled_cells: CellSet::default(),
@@ -450,9 +454,7 @@ impl Classifier {
     /// does not count as safe.
     pub fn all_ships_safe(&self, u: &Universe) -> bool {
         let frontier = Frontier::new(self, u);
-        self.objects
-            .values()
-            .filter(|o| o.pattern.category() == Category::Ship)
+        self.ship_objects()
             .all(|o| o.confirmed() && frontier.is_safe(o))
     }
 
@@ -667,13 +669,13 @@ impl Classifier {
         let mut settled: Vec<u64> = Vec::new();
         let mut checked_stills: Vec<u64> = Vec::new();
         for o in self.objects.values_mut() {
-            let still = o.is_still();
             let wakes = woken.next_if_eq(&o.id).is_some();
             if o.asleep {
                 o.age += 1;
                 o.tracked += 1;
                 continue;
             }
+            let still = o.is_still();
             if !still {
                 for c in o.cells() {
                     self.owner.remove(&c);
@@ -860,7 +862,10 @@ impl Classifier {
         let near = match o.pattern.category() {
             Category::Still => Some(&mut self.still_near),
             Category::Oscillator => Some(&mut self.osc_near),
-            _ => None,
+            _ => {
+                self.ships.insert(id);
+                None
+            }
         };
         if let Some(near) = near {
             for t in o.halo_tiles() {
@@ -876,6 +881,7 @@ impl Classifier {
             return;
         };
         self.drowsy.remove(&id);
+        self.ships.remove(&id);
         for t in o.halo_tiles() {
             // A recording that names it as an owner is over, which wakes its
             // neighbours; they stood on this step, so they need no check.
@@ -939,9 +945,10 @@ impl Classifier {
     /// is safe.
     fn evict(&mut self, u: &mut Universe) {
         let safe = self.safe_ships(u, |_| true);
-        for o in self.objects.values_mut() {
+        for id in &self.ships {
+            let o = self.objects.get_mut(id).expect("a ship");
             o.safe_for = safe
-                .contains(&o.id)
+                .contains(id)
                 .then(|| o.safe_for.map_or(0, |n| n.saturating_add(1)));
         }
         // An eviction can only free other ships, so just the ones not yet
@@ -953,18 +960,19 @@ impl Classifier {
             }
         }
         // Only confirmed ships are ever marked safe.
-        self.ships_safe = self
-            .objects
-            .values()
-            .filter(|o| o.pattern.category() == Category::Ship)
-            .all(|o| o.safe_for.is_some());
+        let all_safe = self.ship_objects().all(|o| o.safe_for.is_some());
+        self.ships_safe = all_safe;
+    }
+
+    /// The objects shaped like ships, in the order of their ids.
+    fn ship_objects(&self) -> impl Iterator<Item = &Object> {
+        self.ships.iter().map(|id| &self.objects[id])
     }
 
     /// The safe ships among those `test` picks, all judged on the same plane.
     fn safe_ships(&self, u: &Universe, test: impl Fn(&Object) -> bool) -> BTreeSet<u64> {
         let frontier = Frontier::new(self, u);
-        self.objects
-            .values()
+        self.ship_objects()
             .filter(|o| o.is_confirmed_ship() && test(o) && frontier.is_safe(o))
             .map(|o| o.id)
             .collect()
@@ -974,12 +982,12 @@ impl Classifier {
     fn remove_waited(&mut self, u: &mut Universe) -> bool {
         let delay = self.evict_delay;
         let waited: Vec<u64> = self
-            .objects
-            .values()
+            .ship_objects()
             .filter(|o| o.safe_for.is_some_and(|n| n >= delay))
             .map(|o| o.id)
             .collect();
         for &id in &waited {
+            self.ships.remove(&id);
             let o = self.objects.remove(&id).expect("a waiting ship");
             let cells = o.cells();
             for &c in &cells {
@@ -1058,7 +1066,7 @@ struct Frontier<'a> {
 impl<'a> Frontier<'a> {
     fn new(classifier: &'a Classifier, u: &'a Universe) -> Self {
         let mut fleets: Vec<Fleet> = Vec::new();
-        for o in classifier.objects.values() {
+        for o in classifier.ship_objects() {
             if !o.is_confirmed_ship() {
                 continue;
             }
