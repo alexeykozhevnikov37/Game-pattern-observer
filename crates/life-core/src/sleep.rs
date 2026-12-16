@@ -8,7 +8,6 @@
 //! This module knows tiles, rows and object ids. What makes a tile quiet, and
 //! what follows from a recording being kept or dropped, is the classifier's
 //! business.
-#![allow(dead_code)]
 
 use std::cell::OnceCell;
 use std::collections::BTreeSet;

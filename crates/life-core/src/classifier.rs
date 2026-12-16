@@ -1097,12 +1097,7 @@ impl<'a> Frontier<'a> {
                 .iter()
                 .position(|&d| d == dir)
                 .expect("one of the eight directions");
-            let rest = *self.rest[i].get_or_init(|| {
-                self.u.max_projection(dir, &|c| {
-                    let owner = self.classifier.owner_of(c);
-                    owner.is_some_and(|id| self.classifier.objects[&id].is_confirmed_ship())
-                })
-            });
+            let rest = *self.rest[i].get_or_init(|| self.rest_border(i));
             self.fleets
                 .iter()
                 .filter(|f| !f.velocity.same(velocity))
@@ -1110,6 +1105,46 @@ impl<'a> Frontier<'a> {
                 .chain(rest)
                 .max()
         })
+    }
+
+    /// How far the live cells belonging to no confirmed ship reach along
+    /// `DIRECTIONS[i]`. Tiles are tried farthest first, as far as one could
+    /// still hold the farthest cell; a recorded tile, which holds no ship,
+    /// knows its own reach.
+    fn rest_border(&self, i: usize) -> Option<i32> {
+        let (c, dir) = (self.classifier, DIRECTIONS[i]);
+        // The best any cell of a tile could reach: its most favourable corner.
+        let reach = |d: i32| if d > 0 { d * 63 } else { 0 };
+        let mut order: Vec<(i32, TileCoord)> = self
+            .u
+            .tile_coords()
+            .map(|t| {
+                let bound = project((t.0 << 6, t.1 << 6), dir) + reach(dir.0) + reach(dir.1);
+                (bound, t)
+            })
+            .collect();
+        order.sort_unstable_by(|a, b| b.cmp(a));
+
+        let mut best = None;
+        for (bound, t) in order {
+            if best.is_some_and(|b| bound <= b) {
+                break;
+            }
+            let here = match c.records.get(t) {
+                Some(recorded) => recorded.border(c.generation, t)[i],
+                None => {
+                    let rows = self.u.tile(t).expect("a tile with live cells");
+                    let ship = |cell: &Cell| {
+                        let owner = c.owner.get(cell);
+                        owner.is_some_and(|id| c.objects[id].is_confirmed_ship())
+                    };
+                    let rest = cells_of(t, rows).into_iter().filter(|cell| !ship(cell));
+                    rest.map(|cell| project(cell, dir)).max()
+                }
+            };
+            best = best.max(here);
+        }
+        best
     }
 }
 
@@ -1852,6 +1887,34 @@ mod tests {
                 clashes > 0 && misses > 0 && safe_verdicts > 0,
                 "{course:?}: {clashes} clashes, {misses} misses, {safe_verdicts} safe verdicts"
             );
+        }
+    }
+
+    #[test]
+    fn rest_border_equals_a_full_scan() {
+        // Eviction is off, so the ships stay on the plane.
+        for seed in 1..=3 {
+            let (mut u, mut c) = start(strip(600, 5, seed), u32::MAX);
+            for _ in 0..1500 {
+                tick(&mut u, &mut c);
+                if u.generation() % 50 != 0 {
+                    continue;
+                }
+                let frontier = Frontier::new(&c, &u);
+                for (i, &dir) in DIRECTIONS.iter().enumerate() {
+                    let skip = |cell| {
+                        c.owner_of(cell)
+                            .is_some_and(|id| c.objects[&id].is_confirmed_ship())
+                    };
+                    assert_eq!(
+                        frontier.rest_border(i),
+                        u.max_projection(dir, &skip),
+                        "seed {seed}, {dir:?} at {}",
+                        u.generation()
+                    );
+                }
+            }
+            assert!(asleep(&c) > 0, "seed {seed}");
         }
     }
 

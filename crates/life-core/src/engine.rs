@@ -210,6 +210,11 @@ impl Universe {
             .filter(move |(x, y)| columns.contains(x) && rows.contains(y))
     }
 
+    /// Every tile holding live cells, in no particular order.
+    pub fn tile_coords(&self) -> impl Iterator<Item = TileCoord> + '_ {
+        self.tiles.keys().copied()
+    }
+
     /// Max of x*u.0 + y*u.1 over live cells for which skip(cell) is false.
     pub fn max_projection(&self, u: (i32, i32), skip: &dyn Fn(Cell) -> bool) -> Option<i32> {
         // The best any cell of a tile could reach: its most favourable corner.
@@ -506,6 +511,13 @@ mod tests {
         assert_eq!(tiles(63, 63, 64, 64), [(0, 0), (0, 1), (1, 0)]);
         assert_eq!(tiles(200, 200, 300, 300), []);
         assert_eq!(tiles(i32::MIN, i32::MIN, i32::MAX, i32::MAX).len(), 5);
+    }
+
+    #[test]
+    fn tile_coords_lists_the_tiles_with_live_cells() {
+        let u = Universe::from_cells([(0, 0), (1, 1), (-1, 70), (200, 3)]);
+        assert_eq!(sorted(u.tile_coords().collect()), [(-1, 1), (0, 0), (3, 0)]);
+        assert_eq!(Universe::new().tile_coords().count(), 0);
     }
 
     #[test]
