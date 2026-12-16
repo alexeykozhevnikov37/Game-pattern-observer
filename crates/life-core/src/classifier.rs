@@ -22,7 +22,11 @@
 //! is removed from the universe and only counted from then on.
 //!
 //! Work per tick: objects that are not still lifes are checked every tick;
-//! still lifes only when a tile around them changed. Every cell the observer sees
+//! still lifes only when a tile around them changed. Neither is checked while
+//! it *sleeps* (sleeping patterns design of 2026-12-16): every tile within two
+//! cells of it has a recording ([`crate::sleep`]) of one full cycle, taken
+//! while the object was awake, and still follows it. A sleeping oscillator's
+//! cells are in none of the cell tables; the recordings say who owns them. Every cell the observer sees
 //! lies in a *dirty* tile. Masks are tried only in and next to tiles that changed. Every
 //! container that is iterated is ordered, so the result does not depend on hash
 //! order.
@@ -38,6 +42,7 @@ use crate::observe::{AreaBits, AreaCoord, Observer, area_of, lcm};
 use crate::pattern::{Category, PatternKey, Periodic};
 use crate::safety::{DIRECTIONS, Extents, is_safe_extents, project};
 use crate::shape::{bbox, translate};
+use crate::sleep::{Owners, Recorded, Recordings};
 use crate::{Cell, PERIOD_LIMIT, Rect, TileCoord, Universe};
 
 /// The rows of a tile, as in [`Universe::tile`].
@@ -94,6 +99,9 @@ pub struct Object {
     counted: bool,
     /// For a safe ship, the `observe` calls since it was first found safe.
     safe_for: Option<u32>,
+    /// Not verified while the tiles around it repeat their recordings. A
+    /// sleeping oscillator is not in the classifier's cell tables either.
+    asleep: bool,
 }
 
 impl Object {
@@ -231,8 +239,20 @@ pub struct Classifier {
     owned: CellSet,
     /// The cells of the objects the observer no longer sees.
     settled_cells: CellSet,
-    /// Tile → still lifes with a cell within one cell of it. Only looked up.
+    /// Tile → still lifes with a cell within two cells of it. Only looked up.
     still_near: FxHashMap<TileCoord, Vec<u64>>,
+    /// The same for oscillators, in any of their phases.
+    osc_near: FxHashMap<TileCoord, Vec<u64>>,
+    /// What the quiet tiles do, so that objects among them can sleep.
+    records: Recordings,
+    /// Tiles without a recording that an awake settled object would need.
+    wanted: BTreeSet<TileCoord>,
+    /// Objects that may fall asleep at the end of this `observe`.
+    drowsy: BTreeSet<u64>,
+    /// False only in tests, to compare with a run where nothing sleeps.
+    sleeping: bool,
+    /// The generation of the last `observe`.
+    generation: u64,
     /// Tiles that may hold cells the observer sees, the loose ones among them.
     dirty: BTreeSet<TileCoord>,
     /// Tiles where an object was destroyed since masks were last tried.
@@ -281,6 +301,12 @@ impl Classifier {
             owned: CellSet::default(),
             settled_cells: CellSet::default(),
             still_near: FxHashMap::default(),
+            osc_near: FxHashMap::default(),
+            records: Recordings::default(),
+            wanted: BTreeSet::new(),
+            drowsy: BTreeSet::new(),
+            sleeping: true,
+            generation: 0,
             dirty: BTreeSet::new(),
             broken: BTreeSet::new(),
             try_all: true,
@@ -312,8 +338,14 @@ impl Classifier {
     /// Call once for the current generation, then after every
     /// [`Universe::step`]. May remove evicted ships from `u` (Task 7).
     pub fn observe(&mut self, u: &mut Universe) {
+        self.generation = u.generation();
         if self.started {
-            self.dirty.extend(u.changed_tiles().iter().copied());
+            self.check_records(u);
+            // A tile that still follows its recording has nothing to look at.
+            let records = &self.records;
+            let changed = u.changed_tiles().iter().copied();
+            self.dirty
+                .extend(changed.filter(|&t| !records.is_recorded(t)));
             self.verify(u);
         } else {
             // `changed_tiles` says nothing about cells set before the first
@@ -327,6 +359,10 @@ impl Classifier {
         self.find_unknown(u);
         self.record_detected();
         self.evict(u);
+        if self.sleeping {
+            self.record_tiles(u);
+            self.fall_asleep();
+        }
         self.update_counts(u);
     }
 
@@ -338,9 +374,26 @@ impl Classifier {
 
     /// The category a live cell is drawn in.
     pub fn category_at(&self, c: Cell) -> Category {
-        self.owner
-            .get(&c)
-            .map_or(Category::Other, |id| self.objects[id].category())
+        self.owner_of(c)
+            .map_or(Category::Other, |id| self.objects[&id].category())
+    }
+
+    /// The object owning live cell `c`, as of the last `observe`. In a
+    /// recorded tile the recording knows, sleeping owners included.
+    fn owner_of(&self, c: Cell) -> Option<u64> {
+        match self.records.get(tile_of(c)) {
+            Some(recorded) => recorded.owner(self.generation, c),
+            None => self.owner.get(&c).copied(),
+        }
+    }
+
+    /// The loose cells of tile `t`. A recorded tile has none.
+    fn loose_in(&self, u: &Universe, t: TileCoord) -> Rows {
+        if self.records.is_recorded(t) {
+            EMPTY
+        } else {
+            self.owned.left_in(u, t)
+        }
     }
 
     /// Cells by category, as of the last `observe`. Evicted ships still count,
@@ -447,9 +500,159 @@ impl Classifier {
         self.patterns.get(key).cloned()
     }
 
+    /// Drops the recordings their tiles no longer follow, which wakes the
+    /// objects around them in time to be verified.
+    fn check_records(&mut self, u: &Universe) {
+        let at = self.generation;
+        let records = &self.records;
+        let differs = |t: &TileCoord| records.get(*t).is_some_and(|r| !r.matches(at, u.tile(*t)));
+        // A recording of a single step can only stop fitting a changed tile.
+        let mut dropped: Vec<TileCoord> = records.cycling().filter(differs).collect();
+        dropped.extend(u.changed_tiles().iter().copied().filter(differs));
+        dropped.sort_unstable();
+        dropped.dedup();
+        for t in dropped {
+            self.drop_record(t);
+        }
+    }
+
+    /// Drops the recording of `t`, if it has one, and wakes every object
+    /// with `t` in its zone: nothing proves any more that they stand.
+    fn drop_record(&mut self, t: TileCoord) {
+        if !self.records.drop(t) {
+            return;
+        }
+        let near = |ids: &FxHashMap<TileCoord, Vec<u64>>| ids.get(&t).cloned().unwrap_or_default();
+        let mut ids = near(&self.still_near);
+        ids.extend(near(&self.osc_near));
+        ids.sort_unstable();
+        if !ids.is_empty() {
+            self.wanted.insert(t);
+        }
+        for id in ids {
+            let Some(o) = self.objects.get_mut(&id) else {
+                continue;
+            };
+            if !std::mem::take(&mut o.asleep) || o.is_still() {
+                continue;
+            }
+            for c in o.cells() {
+                self.owner.insert(c, id);
+                self.owned.insert(c);
+                self.settled_cells.insert(c);
+            }
+        }
+    }
+
+    /// Asks for recordings of the tiles of object `id`'s zone that have none.
+    fn want_zone(&mut self, id: u64) {
+        for t in self.objects[&id].halo_tiles() {
+            if !self.records.is_recorded(t) {
+                self.wanted.insert(t);
+            }
+        }
+    }
+
+    /// The owner of every live cell of tile `t`, or `None` if the tile is
+    /// not quiet: a cell is loose or belongs to a ship.
+    fn owners_in(&self, u: &Universe, t: TileCoord) -> Option<Owners> {
+        let mut owners = Owners::new();
+        let mut last = None;
+        for (y, &row) in u.tile(t).into_iter().flatten().enumerate() {
+            let mut bits = row;
+            while bits != 0 {
+                let x = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let cell = ((t.0 << 6) + x as i32, (t.1 << 6) + y as i32);
+                let id = *self.owner.get(&cell)?;
+                if last != Some(id) {
+                    last = Some(id);
+                    if self.objects[&id].pattern.category() == Category::Ship {
+                        return None;
+                    }
+                }
+                owners.push(((y * 64 + x) as u16, id));
+            }
+        }
+        Some(owners)
+    }
+
+    /// Adds this step to the recording of every wanted tile that is quiet:
+    /// all its live cells belong to settled objects that are not ships.
+    fn record_tiles(&mut self, u: &Universe) {
+        let tiles: Vec<TileCoord> = self.wanted.iter().copied().collect();
+        for t in tiles {
+            // A dirty tile holds cells the observer still sees.
+            let quiet = !self.dirty.contains(&t) && self.settled_cells.left_in(u, t) == EMPTY;
+            let Some(owners) = quiet.then(|| self.owners_in(u, t)).flatten() else {
+                self.records.restart(t);
+                continue;
+            };
+            let objects = &self.objects;
+            let period_of = |id: u64| objects[&id].pattern.period;
+            if !self
+                .records
+                .record(t, self.generation, u.tile(t), owners, &period_of)
+            {
+                continue;
+            }
+            self.wanted.remove(&t);
+            self.dirty.remove(&t);
+            for near in [&self.still_near, &self.osc_near] {
+                self.drowsy.extend(near.get(&t).into_iter().flatten());
+            }
+        }
+    }
+
+    /// Puts to sleep the drowsy objects whose zones are recorded and have
+    /// been seen, with the object awake, through every combination of the
+    /// tiles' phases and every change from one to the next.
+    fn fall_asleep(&mut self) {
+        let ids: Vec<u64> = self.drowsy.iter().copied().collect();
+        for id in ids {
+            let Some(ready) = self.ready_to_sleep(id) else {
+                // It cannot sleep as things are; a new recording asks again.
+                self.drowsy.remove(&id);
+                continue;
+            };
+            if !ready {
+                continue;
+            }
+            self.drowsy.remove(&id);
+            let o = self.objects.get_mut(&id).expect("a drowsy object");
+            o.asleep = true;
+            if !o.is_still() {
+                for c in o.cells() {
+                    self.owner.remove(&c);
+                    self.owned.remove(c);
+                    self.settled_cells.remove(c);
+                }
+            }
+        }
+    }
+
+    /// Whether object `id` may fall asleep now; `None` if it cannot until
+    /// something else changes.
+    fn ready_to_sleep(&self, id: u64) -> Option<bool> {
+        let o = self.objects.get(&id)?;
+        if o.asleep || !o.is_settled() || o.pattern.category() == Category::Ship {
+            return None;
+        }
+        let (mut joint, mut newest) = (1, 0);
+        for t in o.halo_tiles() {
+            let recorded = self.records.get(t)?;
+            joint = lcm(joint as u32, recorded.period());
+            if joint > u64::from(PERIOD_LIMIT) {
+                return None;
+            }
+            newest = newest.max(recorded.t0());
+        }
+        Some(self.generation - newest >= joint)
+    }
+
     /// Ages every object and destroys the ones that no longer stand as their
     /// pattern predicts. All are judged on the same plane, whatever becomes of
-    /// the others.
+    /// the others. Sleeping objects are only aged: they stand.
     fn verify(&mut self, u: &Universe) {
         let get = u.getter();
         let near = |t| self.still_near.get(t).into_iter().flatten().copied();
@@ -462,8 +665,15 @@ impl Classifier {
         let mut moved: Vec<u64> = Vec::new();
         let mut failed: Vec<u64> = Vec::new();
         let mut settled: Vec<u64> = Vec::new();
+        let mut checked_stills: Vec<u64> = Vec::new();
         for o in self.objects.values_mut() {
             let still = o.is_still();
+            let wakes = woken.next_if_eq(&o.id).is_some();
+            if o.asleep {
+                o.age += 1;
+                o.tracked += 1;
+                continue;
+            }
             if !still {
                 for c in o.cells() {
                     self.owner.remove(&c);
@@ -475,7 +685,6 @@ impl Classifier {
             }
             o.age += 1;
             o.tracked += 1;
-            let wakes = woken.next_if_eq(&o.id).is_some();
             if (!still || wakes) && !o.stands(u, &get) {
                 failed.push(o.id);
                 continue;
@@ -485,6 +694,8 @@ impl Classifier {
             }
             if o.tracked == SETTLED_AFTER {
                 settled.push(o.id);
+            } else if still && wakes && o.is_settled() {
+                checked_stills.push(o.id);
             }
         }
         // The old cells of all moving objects are out before the new ones of
@@ -507,6 +718,21 @@ impl Classifier {
             for a in o.areas() {
                 self.observer.forget(a);
             }
+            if !self.sleeping || o.pattern.category() == Category::Ship {
+                continue;
+            }
+            // From now on it could sleep. An oscillator costs a check on
+            // every step, so its zone is worth recording; a still life only
+            // where something keeps changing next to it (below).
+            self.drowsy.insert(id);
+            if !o.is_still() {
+                self.want_zone(id);
+            }
+        }
+        if self.sleeping {
+            for id in checked_stills {
+                self.want_zone(id);
+            }
         }
         for id in failed {
             self.destroy(id);
@@ -527,7 +753,7 @@ impl Classifier {
             if !everywhere && !near() {
                 continue;
             }
-            let loose = self.owned.left_in(u, t);
+            let loose = self.loose_in(u, t);
             if loose == EMPTY {
                 continue;
             }
@@ -540,7 +766,7 @@ impl Classifier {
         }
         matches.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         for (cells, m) in matches {
-            if cells.iter().all(|c| !self.owner.contains_key(c)) {
+            if cells.iter().all(|&c| self.owner_of(c).is_none()) {
                 self.track(m.known, m.phase, m.anchor, 0);
             }
         }
@@ -549,7 +775,8 @@ impl Classifier {
     /// Shows the observer the loose cells and tracks the patterns it finds.
     fn find_unknown(&mut self, u: &Universe) {
         let mut areas: BTreeMap<AreaCoord, AreaBits> = BTreeMap::new();
-        let (owned, settled) = (&self.owned, &self.settled_cells);
+        // No dirty tile is recorded, so the tables say all about these.
+        let (owned, settled, records) = (&self.owned, &self.settled_cells, &self.records);
         self.dirty.retain(|&t| {
             let seen = settled.left_in(u, t);
             if seen == EMPTY {
@@ -566,6 +793,10 @@ impl Classifier {
         });
         let found = self.observer.observe(&areas, &|a| {
             let t = (a.0 >> 2, a.1 >> 2);
+            if records.is_recorded(t) {
+                // All its cells belong to objects the observer no longer sees.
+                return [0; 16];
+            }
             let mut bits = u.tile(t).map_or([0; 16], |rows| area_bits(rows, a));
             if let Some(rows) = settled.0.get(&t) {
                 let hidden = area_bits(rows, a);
@@ -578,7 +809,7 @@ impl Classifier {
         let known_before = self.index.len();
         for phases in found {
             for c in &phases[0] {
-                if let Some(&id) = self.owner.get(c) {
+                if let Some(id) = self.owner_of(*c) {
                     self.destroy(id);
                 }
             }
@@ -616,14 +847,24 @@ impl Classifier {
             tracked: 0,
             counted: false,
             safe_for: None,
+            asleep: false,
         };
         for c in o.cells() {
             self.owner.insert(c, id);
             self.owned.insert(c);
+            // Its cells were loose, so no recording holds them; one in
+            // progress would go on without their new owner.
+            self.drop_record(tile_of(c));
+            self.records.restart(tile_of(c));
         }
-        if o.is_still() {
+        let near = match o.pattern.category() {
+            Category::Still => Some(&mut self.still_near),
+            Category::Oscillator => Some(&mut self.osc_near),
+            _ => None,
+        };
+        if let Some(near) = near {
             for t in o.halo_tiles() {
-                self.still_near.entry(t).or_default().push(id);
+                near.entry(t).or_default().push(id);
             }
         }
         self.objects.insert(id, o);
@@ -634,9 +875,18 @@ impl Classifier {
         let Some(o) = self.objects.remove(&id) else {
             return;
         };
-        if o.is_still() {
-            self.forget_still(&o);
+        self.drowsy.remove(&id);
+        for t in o.halo_tiles() {
+            // A recording that names it as an owner is over, which wakes its
+            // neighbours; they stood on this step, so they need no check.
+            let owns = |r: &Recorded| r.ids().binary_search(&id).is_ok();
+            if self.records.get(t).is_some_and(owns) {
+                self.drop_record(t);
+            } else if !self.records.is_recorded(t) {
+                self.records.restart(t);
+            }
         }
+        self.forget_near(&o);
         if o.is_settled() {
             for a in o.areas() {
                 self.observer.forget(a);
@@ -655,12 +905,19 @@ impl Classifier {
         }
     }
 
-    fn forget_still(&mut self, o: &Object) {
+    /// Takes a destroyed still life or oscillator out of the lists of the
+    /// objects near each tile.
+    fn forget_near(&mut self, o: &Object) {
+        let near = match o.pattern.category() {
+            Category::Still => &mut self.still_near,
+            Category::Oscillator => &mut self.osc_near,
+            _ => return,
+        };
         for t in o.halo_tiles() {
-            if let Some(ids) = self.still_near.get_mut(&t) {
+            if let Some(ids) = near.get_mut(&t) {
                 ids.retain(|&i| i != o.id);
                 if ids.is_empty() {
-                    self.still_near.remove(&t);
+                    near.remove(&t);
                 }
             }
         }
@@ -744,10 +1001,15 @@ impl Classifier {
     /// Counts the cells of every category.
     fn update_counts(&mut self, u: &Universe) {
         let mut counts = Counts::default();
+        // Sleeping oscillators own their cells without being in `owner`.
+        let mut asleep = 0;
         for o in self.objects.values() {
             counts.add(o.category(), o.population());
+            if o.asleep && !o.is_still() {
+                asleep += o.population();
+            }
         }
-        self.loose = u.population() - self.owner.len() as u64;
+        self.loose = u.population() - self.owner.len() as u64 - asleep;
         counts.other += self.loose;
         counts.ship += self.evicted_cells;
         self.counts = counts;
@@ -837,8 +1099,8 @@ impl<'a> Frontier<'a> {
                 .expect("one of the eight directions");
             let rest = *self.rest[i].get_or_init(|| {
                 self.u.max_projection(dir, &|c| {
-                    let owner = self.classifier.owner.get(&c);
-                    owner.is_some_and(|id| self.classifier.objects[id].is_confirmed_ship())
+                    let owner = self.classifier.owner_of(c);
+                    owner.is_some_and(|id| self.classifier.objects[&id].is_confirmed_ship())
                 })
             });
             self.fleets
@@ -1138,6 +1400,266 @@ mod tests {
         }
         assert_eq!(c.counts().total(), u.population());
         assert!(c.objects().count() > 0);
+    }
+
+    /// An `m`×`n` soup at density 0.5.
+    fn strip(m: u32, n: u32, seed: u64) -> Vec<Cell> {
+        generate(&SoupSpec {
+            kind: SoupKind {
+                template: Template::Rect { m, n, p: 0.5 },
+                symmetry: Symmetry::None,
+            },
+            seed,
+        })
+    }
+
+    /// The same run twice: with sleeping and, as the reference, without.
+    struct Twin {
+        on: (Universe, Classifier),
+        off: (Universe, Classifier),
+    }
+
+    impl Twin {
+        /// Both observe generation 0 of `cells`; eviction after `delay`.
+        fn new(cells: Vec<Cell>, delay: u32) -> Self {
+            Self::attach(Universe::from_cells(cells), delay)
+        }
+
+        /// Both start watching `u` as it is.
+        fn attach(u: Universe, delay: u32) -> Self {
+            let mut twin = Twin {
+                on: (u.clone(), Classifier::new(builtin(), delay)),
+                off: (u, Classifier::new(builtin(), delay)),
+            };
+            twin.off.1.sleeping = false;
+            twin.on.1.observe(&mut twin.on.0);
+            twin.off.1.observe(&mut twin.off.0);
+            twin.assert_same();
+            twin
+        }
+
+        /// One step of both, which must then agree on everything.
+        fn tick(&mut self) {
+            tick(&mut self.on.0, &mut self.on.1);
+            tick(&mut self.off.0, &mut self.off.1);
+            self.assert_same();
+        }
+
+        fn assert_same(&self) {
+            let ((u, on), (reference, off)) = (&self.on, &self.off);
+            let at = u.generation();
+            let cells = u.cells();
+            assert_eq!(cells, reference.cells(), "cells at {at}");
+            assert_eq!(on.counts(), off.counts(), "counts at {at}");
+            assert_eq!(on.loose_count(), off.loose_count(), "loose at {at}");
+            assert_eq!(on.loose_repeats(), off.loose_repeats(), "repeats at {at}");
+            assert_eq!(on.settled(), off.settled(), "settled at {at}");
+            assert_eq!(on.census(), off.census(), "census at {at}");
+            assert_eq!(on.detected(), off.detected(), "detected at {at}");
+            assert_eq!(on.evicted(), off.evicted(), "evicted at {at}");
+            let objects = |c: &Classifier| -> Vec<(u64, Cell, u64, PatternKey)> {
+                c.objects()
+                    .map(|o| (o.id, o.anchor, o.age, o.pattern.key.clone()))
+                    .collect()
+            };
+            assert_eq!(objects(on), objects(off), "objects at {at}");
+            for cell in cells {
+                assert_eq!(
+                    on.category_at(cell),
+                    off.category_at(cell),
+                    "{cell:?} at {at}"
+                );
+            }
+            assert_eq!(asleep(off), 0, "the reference sleeps at {at}");
+        }
+
+        /// Steps until both are settled, at most `limit` times.
+        fn run(&mut self, limit: u64) {
+            for _ in 0..limit {
+                if self.on.1.settled() {
+                    break;
+                }
+                self.tick();
+            }
+        }
+    }
+
+    /// The number of sleeping objects.
+    fn asleep(c: &Classifier) -> usize {
+        c.objects().filter(|o| o.asleep).count()
+    }
+
+    #[test]
+    fn sleeping_changes_nothing_in_soups() {
+        let symmetric = generate(&SoupSpec {
+            kind: SoupKind {
+                template: Template::Rect {
+                    m: 48,
+                    n: 48,
+                    p: 0.5,
+                },
+                symmetry: Symmetry::Centre,
+            },
+            seed: 4,
+        });
+        let mut soups = vec![
+            strip(600, 5, 1),
+            strip(600, 5, 2),
+            strip(600, 5, 3),
+            soup(60, 0.5, 1),
+            soup(60, 0.5, 2),
+            symmetric,
+            translate(&strip(600, 5, 1), (-5000, -5000)),
+        ];
+        for (i, cells) in soups.drain(..).enumerate() {
+            let mut twin = Twin::new(cells, 10);
+            let mut most = 0;
+            for _ in 0..8_000 {
+                if twin.on.1.settled() {
+                    break;
+                }
+                twin.tick();
+                most = most.max(asleep(&twin.on.1));
+            }
+            assert!(most > 0, "nothing ever slept in soup {i}");
+        }
+    }
+
+    #[test]
+    fn a_blinker_falls_asleep_and_leaves_the_tables() {
+        for (name, x) in [("inside a tile", 10), ("on a tile edge", 62)] {
+            // On the edge its cells are at x = 62, 63 and 64 every other step.
+            let (u, c) = run(at(BLINKER, x, 10), SETTLED_AFTER as u32 + 5);
+            assert_eq!(asleep(&c), 1, "{name}");
+            assert!(c.owner.is_empty(), "{name}");
+            assert_eq!(c.loose_count(), 0, "{name}");
+            assert_eq!(c.counts().oscillator, 3, "{name}");
+            for cell in u.cells() {
+                assert_eq!(c.category_at(cell), Category::Oscillator, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pulsar_across_four_tiles_sleeps_and_wakes_as_one() {
+        let mut cells = at(PULSAR, 58, 58);
+        cells.extend(at(GLIDER, -100, -100));
+        let mut twin = Twin::new(cells, u32::MAX);
+        let mut slept = false;
+        for _ in 0..900 {
+            twin.tick();
+            let c = &twin.on.1;
+            match ids(c, PULSAR).first() {
+                Some(id) => slept |= c.objects[id].asleep,
+                None => break,
+            }
+        }
+        assert!(slept, "the pulsar never slept");
+        assert!(ids(&twin.on.1, PULSAR).is_empty(), "the glider missed");
+    }
+
+    #[test]
+    fn a_glider_wakes_a_sleeping_blinker() {
+        let mut cells = at(BLINKER, 10, 10);
+        cells.extend(at(GLIDER, -190, -190));
+        let mut twin = Twin::new(cells, u32::MAX);
+        let mut slept = false;
+        for _ in 0..1_200 {
+            twin.tick();
+            let c = &twin.on.1;
+            match ids(c, BLINKER).first() {
+                Some(id) => slept |= c.objects[id].asleep,
+                None => break,
+            }
+        }
+        assert!(slept, "the blinker never slept");
+        assert!(ids(&twin.on.1, BLINKER).is_empty(), "the glider missed");
+    }
+
+    #[test]
+    fn a_glider_evicted_beside_a_blinker_leaves_nothing_seen() {
+        // The glider is ahead of the blinker and leaves, evicted while still
+        // in the blinker's tile.
+        let mut cells = at(BLINKER, 10, 10);
+        cells.extend(at(GLIDER, 30, 30));
+        let mut twin = Twin::new(cells, 10);
+        for _ in 0..SETTLED_AFTER + 10 {
+            twin.tick();
+        }
+        let c = &twin.on.1;
+        assert_eq!(c.evicted().values().sum::<u64>(), 1);
+        assert_eq!(asleep(c), 1);
+        assert!(c.dirty.is_empty(), "{:?}", c.dirty);
+    }
+
+    #[test]
+    fn neighbours_of_periods_2_and_3_wait_for_six_joint_steps() {
+        // The blinker is in tile (0, 0) and reaches into (1, 0); the pulsar
+        // is in (1, 0), from column 65, and reaches into (0, 0).
+        let mut cells = at(BLINKER, 60, 26);
+        cells.extend(at(PULSAR, 66, 20));
+        let (mut u, mut c) = run(cells, 0);
+        let mut slept_at = None;
+        for _ in 0..SETTLED_AFTER + 30 {
+            tick(&mut u, &mut c);
+            let t0 = |t| c.records.get(t).map(Recorded::t0);
+            let (Some(a), Some(b)) = (t0((0, 0)), t0((1, 0))) else {
+                assert_eq!(asleep(&c), 0, "at {}", u.generation());
+                continue;
+            };
+            assert_eq!(c.records.get((0, 0)).unwrap().period(), 2);
+            assert_eq!(c.records.get((1, 0)).unwrap().period(), 3);
+            let ready = a.max(b) + 6;
+            if u.generation() < ready {
+                assert_eq!(asleep(&c), 0, "at {}", u.generation());
+            } else {
+                assert_eq!(asleep(&c), 2, "at {}", u.generation());
+                slept_at.get_or_insert(u.generation());
+            }
+        }
+        assert!(slept_at.is_some());
+    }
+
+    #[test]
+    fn a_still_life_beside_a_blinker_sleeps_too() {
+        // The block's zone reaches tile (1, 0), which no oscillator's does.
+        let mut cells = at(BLOCK, 61, 20);
+        cells.extend(at(BLINKER, 40, 20));
+        let (_, c) = run(cells, SETTLED_AFTER as u32 + 10);
+        assert_eq!(asleep(&c), 2);
+        assert!(c.records.is_recorded((1, 0)));
+    }
+
+    #[test]
+    fn too_long_a_joint_cycle_never_sleeps() {
+        // Periods 8 and 15 in one tile: 120 steps, over the limit.
+        let mut cells = at(FIGURE_EIGHT, 10, 10);
+        cells.extend(at(PENTADECATHLON, 30, 10));
+        let mut twin = Twin::new(cells, u32::MAX);
+        for _ in 0..SETTLED_AFTER + 200 {
+            twin.tick();
+            assert_eq!(asleep(&twin.on.1), 0);
+        }
+        assert_eq!(twin.on.1.objects().count(), 2);
+    }
+
+    #[test]
+    fn the_zone_of_a_block_includes_its_far_corner_tile() {
+        // Of all cells within 2 of the block, only (64, 64) is in tile (1, 1).
+        let (_, c) = run(at(BLOCK, 61, 61), 1);
+        let block = c.objects().next().expect("the block");
+        assert!(block.halo_tiles().contains(&(1, 1)));
+    }
+
+    #[test]
+    fn attached_mid_run_sleeping_changes_nothing() {
+        let mut u = Universe::from_cells(strip(600, 5, 1));
+        for _ in 0..300 {
+            u.step();
+        }
+        let mut twin = Twin::attach(u, 10);
+        twin.run(3_000);
+        assert!(asleep(&twin.on.1) > 0);
     }
 
     #[test]
