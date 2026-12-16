@@ -1812,6 +1812,38 @@ mod tests {
         );
     }
 
+    /// A block whose object is moved one cell right of its cells, so that its
+    /// mask does not fit, with a blinker in the same tile but out of its
+    /// reach. Returns whether the object is still tracked one tick later. Only
+    /// the object moves: the cells stay owned by it as before, so the observer
+    /// sees nothing new and no other step destroys it.
+    fn a_fake_block_survives_a_tick(stood: bool) -> bool {
+        let mut cells = at(BLOCK, 10, 10);
+        cells.extend(at(BLINKER, 30, 30));
+        let (mut u, mut c) = run(cells, 1);
+        let id = c
+            .objects()
+            .find(|o| o.is_still())
+            .expect("the block is tracked")
+            .id;
+        let o = c.objects.get_mut(&id).unwrap();
+        o.anchor = (11, 10);
+        o.stood = stood;
+        tick(&mut u, &mut c);
+        assert!(!c.woken_stills(&u).contains(&id));
+        c.objects().any(|o| o.id == id)
+    }
+
+    #[test]
+    fn a_still_life_that_never_stood_is_checked_when_its_tile_changes() {
+        assert!(!a_fake_block_survives_a_tick(false));
+    }
+
+    #[test]
+    fn a_still_life_that_stood_is_not_checked_when_only_its_tile_changes() {
+        assert!(a_fake_block_survives_a_tick(true));
+    }
+
     #[test]
     fn a_blinker_falls_asleep_and_leaves_the_tables() {
         for (name, x) in [("inside a tile", 10), ("on a tile edge", 62)] {
