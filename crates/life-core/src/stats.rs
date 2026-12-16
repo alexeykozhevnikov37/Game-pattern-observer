@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalogue::{Catalogue, display_name};
 use crate::pattern::{Category, PatternKey, from_key};
 use crate::rle::{self, RleError};
 use crate::shape::{bbox, translate};
@@ -28,11 +27,9 @@ const MARKER: &str = "life-observer soup";
 /// offset to it cannot overflow.
 const MAX_ORIGIN: u32 = 1 << 30;
 
-/// What is known about one pattern. `name` is its name in the catalogue when
-/// the file was last saved, or the `unknown` label if it has none.
+/// What is known about one pattern. Its name is not kept: the catalogue has it.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct PatternStat {
-    pub name: String,
     pub occurrences: u64,
     pub category: Category,
     pub period: u32,
@@ -161,16 +158,6 @@ impl StatsFile {
         }
     }
 
-    /// Sets the name of every pattern from the catalogue: its name there, or
-    /// its `unknown` label. Done before saving, so that names added since the
-    /// last save are written.
-    pub fn name_patterns(&mut self, catalogue: &Catalogue) {
-        for (rle, stat) in self.patterns.iter_mut() {
-            let key = PatternKey::from_rle(rle).expect("counted patterns are periodic");
-            stat.name = display_name(catalogue, &from_key(&key));
-        }
-    }
-
     /// Writes the file through a temporary one, so that a killed run cannot
     /// leave it half written.
     pub fn save(&self, dir: &Path) -> Result<(), StatsError> {
@@ -210,21 +197,21 @@ impl StatsFile {
         serde_json::to_string_pretty(self).expect("statistics serialise")
     }
 
-    /// Occurrences per starting cell of the settled soups.
+    /// Occurrences per cell of soup area, dead cells included, over the
+    /// settled soups; 0 if there are none.
     pub fn per_cell(&self, occurrences: u64) -> f64 {
-        if self.starting_cells_settled == 0 {
+        if self.soups_settled == 0 {
             0.0
         } else {
-            occurrences as f64 / self.starting_cells_settled as f64
+            occurrences as f64 / (self.soups_settled as f64 * self.soup.area() as f64)
         }
     }
 }
 
-/// The entry of a pattern not yet counted; it is named when it is saved.
+/// The entry of a pattern not yet counted.
 fn new_stat(key: &PatternKey) -> PatternStat {
     let pattern = from_key(key);
     PatternStat {
-        name: String::new(),
         occurrences: 0,
         category: pattern.category(),
         period: pattern.period,
@@ -354,7 +341,6 @@ mod tests {
         );
         assert_eq!(stats.starting_cells_settled, 100);
         let block = PatternStat {
-            name: String::from("block"),
             occurrences: 2,
             category: Category::Still,
             period: 1,
@@ -363,7 +349,37 @@ mod tests {
             stats.patterns,
             BTreeMap::from([(key(BLOCK).to_rle(), block)])
         );
-        assert_eq!(stats.per_cell(2), 0.02);
+    }
+
+    #[test]
+    fn per_cell_divides_by_the_area_of_the_settled_soups() {
+        let kind = SoupKind {
+            template: Template::Rect {
+                m: 100,
+                n: 50,
+                p: 0.5,
+            },
+            symmetry: Symmetry::None,
+        };
+        let mut stats = StatsFile::new(&kind);
+        // How many cells were alive at the start does not matter.
+        stats.add(&settled(100, &[(BLOCK, 2)]));
+        assert_eq!(stats.per_cell(2), 2.0 / 5000.0);
+        stats.add(&settled(2000, &[(BLOCK, 3)]));
+        stats.add(&unsettled());
+        assert_eq!(stats.per_cell(5), 5.0 / 10_000.0);
+    }
+
+    #[test]
+    fn patterns_have_no_name_and_files_that_have_one_still_load() {
+        let text = json(&sample());
+        assert!(!text.contains("\"name\""), "{text}");
+        let named = text.replace("\"occurrences\"", "\"name\":\"old\",\"occurrences\"");
+        assert_ne!(named, text);
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        write_file(dir.path(), &named);
+        let read = StatsFile::load_or_new(dir.path(), &rect_kind(0.5)).expect("loaded");
+        assert_eq!(read, sample());
     }
 
     #[test]
@@ -419,11 +435,18 @@ mod tests {
         assert_eq!(read.patterns[&key(BLOCK).to_rle()].occurrences, 7);
     }
 
-    /// Saves `stats`, then expects `load_or_new` to fail and leave the file alone.
+    /// Writes `text` where the statistics of `rect_kind(0.5)` are kept.
+    fn write_file(dir: &Path, text: &str) -> PathBuf {
+        let path = StatsFile::path(dir, &rect_kind(0.5));
+        fs::create_dir_all(path.parent().expect("a folder")).expect("made");
+        fs::write(&path, text).expect("written");
+        path
+    }
+
+    /// Writes `text`, then expects `load_or_new` to fail and leave the file alone.
     fn refused(text: &str) -> StatsError {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let path = StatsFile::path(dir.path(), &rect_kind(0.5));
-        fs::write(&path, text).expect("written");
+        let path = write_file(dir.path(), text);
         let error = StatsFile::load_or_new(dir.path(), &rect_kind(0.5)).expect_err("refused");
         assert_eq!(fs::read(&path).expect("read"), text.as_bytes());
         error

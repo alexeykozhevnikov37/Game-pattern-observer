@@ -270,6 +270,22 @@ fn symmetrise(cells: &mut Vec<Cell>, frame: Frame, symmetry: Symmetry) {
 }
 
 impl SoupKind {
+    /// The number of cells a soup of this kind is drawn in, alive or not: the
+    /// rectangle, or the cells of the disc.
+    pub fn area(&self) -> u64 {
+        match self.template {
+            Template::Rect { m, n, .. } | Template::Lines { m, n, .. } => {
+                u64::from(m) * u64::from(n)
+            }
+            Template::Circle { r, .. } | Template::Gradient { r, .. } => {
+                let r = u64::from(r);
+                // The middle row, then the rows above and below it.
+                let row = |y: u64| 2 * (r * r - y * y).isqrt() + 1;
+                row(0) + 2 * (1..=r).map(row).sum::<u64>()
+            }
+        }
+    }
+
     /// A short name for the kind, usable in file names.
     pub fn slug(&self) -> String {
         let template = match self.template {
@@ -595,6 +611,25 @@ mod tests {
                 symmetry: none,
             };
             assert_eq!(validate(&kind), Ok(()));
+        }
+    }
+
+    #[test]
+    fn area_is_every_cell_that_could_be_alive() {
+        let area = |template, symmetry| SoupKind { template, symmetry }.area();
+        assert_eq!(area(rect(100, 50, 0.5), Symmetry::None), 5000);
+        assert_eq!(area(rect(100, 50, 0.0), Symmetry::TwoAxes), 5000);
+        let lines = Template::Lines {
+            m: 64,
+            n: 32,
+            count: 1,
+        };
+        assert_eq!(area(lines, Symmetry::None), 2048);
+        // A disc is its own cells, not the box around it.
+        for r in [1, 2, 3, 20, 57] {
+            let full = soup(Template::Circle { r, p: 1.0 }, Symmetry::None, 1).len() as u64;
+            assert_eq!(area(Template::Circle { r, p: 0.3 }, Symmetry::None), full);
+            assert_eq!(area(Template::Gradient { r, p: 0.3 }, Symmetry::None), full);
         }
     }
 

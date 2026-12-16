@@ -39,7 +39,7 @@ cargo run --release -p life-headless -- --template rect --m 16 --n 16 --p 0.5 --
 | `--threads` | Worker threads (default: one per processor) |
 | `--out` | Output directory (default: current) |
 
-Statistics accumulate across runs in `<out>/stats/`. Soups still unsettled after 50,000 steps are saved to `<out>/unsettled/` as RLE files, which the GUI's **Load** button opens.
+Statistics accumulate across runs in `<out>/stats/`. The "per cell" column is occurrences per cell of soup area, dead cells included: a 100x50 soup counts as 5000 cells. Soups still unsettled after 50,000 steps are saved to `<out>/unsettled/` as RLE files, which the GUI's **Load** button opens.
 
 ## Catalogue
 

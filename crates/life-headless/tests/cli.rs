@@ -90,6 +90,15 @@ fn runs_and_writes_stats() {
     );
     assert!(stdout.contains(&counts), "{stdout}");
 
+    // The rate is per cell of the soup's area, dead cells included.
+    let blocks = &s.patterns["2o$2o!"];
+    let rate = blocks.occurrences as f64 / (s.soups_settled * 16 * 16) as f64;
+    let row = stdout
+        .lines()
+        .find(|l| l.starts_with("block "))
+        .expect("a row for the block");
+    assert!(row.ends_with(&format!(" {rate:.3e}")), "{row}: {rate:.3e}");
+
     // Most frequent first.
     let occurrences: Vec<u64> = stdout
         .lines()

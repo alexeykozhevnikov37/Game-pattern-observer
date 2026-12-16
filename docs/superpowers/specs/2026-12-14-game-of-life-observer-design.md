@@ -359,15 +359,16 @@ table, then the total table of every run with the same parameters.
 
 - One JSON file per kind of soup (template + parameters + symmetry), kept in
   the `stats` folder of the output directory, accumulating across runs. Each
-  pattern's block has a `name`: its catalogue name, or its `unknown` label,
-  as of the last save. Each run's own counts are printed separately from
-  that file's total.
+  run's own counts are printed separately from that file's total.
 - Contains: soups run, soups settled, soups unsettled, total starting live
   cells of the settled soups, and per pattern the total number of
-  occurrences. Patterns are stored by canonical shape, so naming an unknown
-  later in the GUI gives it that name in the statistics too.
-- The reported figure per pattern is **occurrences divided by total starting
-  live cells** (the owner's "average number per founding soup cell").
+  occurrences. Patterns are stored by canonical shape, without
+  a name: the printed tables take names from the catalogue, so naming an
+  unknown later in the GUI gives it that name there too.
+- The reported figure per pattern is **occurrences per cell of soup area**:
+  occurrences divided by (settled soups x area of one soup). The area counts
+  every cell the soup is drawn in, alive or not: `m` x `n` for rect and lines
+  (5000 for 100x50), the cells of the disc for circle and gradient.
 - Unsettled soups are excluded from these figures.
 - The file records the step limit and period limit it was built with; a run
   with different limits refuses to merge into it. The base seed is random
