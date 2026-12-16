@@ -1040,6 +1040,22 @@
       "period": 1,
       "dx": 0,
       "dy": 0
+    },
+    {
+      "name": "pond-beehive",
+      "rle": "b2o$o2bo$o2bo$b2o2$b2o$o2bo$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "long boat-beehive",
+      "rle": "bo$obob2o$obobobo$bo3bobo$6bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
     }
   ]
 }
