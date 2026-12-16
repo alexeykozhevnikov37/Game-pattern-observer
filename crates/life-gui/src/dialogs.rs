@@ -610,11 +610,16 @@ mod tests {
         PatternDialog::new(pattern(rle))
     }
 
-    /// A catalogue saved in a temporary directory.
+    /// A copy of the reference catalogue in a temporary directory.
     fn saved_catalogue() -> (tempfile::TempDir, std::path::PathBuf, Catalogue) {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = dir.path().join("catalogue.json");
-        let cat = Catalogue::load(&path).expect("created");
+        let seed = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/catalogue_etalon.json"
+        );
+        fs::copy(seed, &path).expect("seeded");
+        let cat = Catalogue::load(&path).expect("readable");
         (dir, path, cat)
     }
 
