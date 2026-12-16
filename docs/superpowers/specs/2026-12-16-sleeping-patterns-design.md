@@ -129,7 +129,8 @@ waking oscillator is put back into the tables (`settled_cells` included) with
 the cells it has at that moment. If the drop came from the compare at the start
 of the step, the object is handled in that step, in the usual order of ids,
 exactly as an awake one: an oscillator is verified, a still life is verified if
-a tile near it changed. If it
+a cell within two cells of it changed; a tile near it changing still makes it
+ask for its zone. If it
 came from a destroyed, evicted or tracked object, no check is needed in that
 step: the tiles of its zone matched their recordings when the step was
 verified.
@@ -144,7 +145,8 @@ object stood then: either it was awake and verified, or the same argument
 applies to that earlier step. The third condition for falling asleep makes
 sure the chain starts at steps where it was awake.
 
-An awake still life is verified only on steps where a tile near it changed.
+An awake still life is verified only on steps where a cell within two cells of
+it changed; a tile near it changing still makes it ask for its zone.
 For a still life those tiles are exactly its zone. Asleep, it skips a check
 only on a step whose change, from the step before to this one, already
 happened `lcm(L)` steps earlier while it was awake, when it was checked and

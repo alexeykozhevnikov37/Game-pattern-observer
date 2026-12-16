@@ -22,7 +22,8 @@
 //! is removed from the universe and only counted from then on.
 //!
 //! Work per tick: objects that are not still lifes are checked every tick;
-//! still lifes only when a tile around them changed. Neither is checked while
+//! still lifes only when a cell within two cells of them changed, or, until
+//! they have stood once, when a tile around them changed. Neither is checked while
 //! it *sleeps* (sleeping patterns design of 2026-12-16): every tile within two
 //! cells of it has a recording ([`crate::sleep`]) of one full cycle, taken
 //! while the object was awake, and still follows it. A sleeping oscillator's
@@ -102,6 +103,10 @@ pub struct Object {
     /// Not verified while the tiles around it repeat their recordings. A
     /// sleeping oscillator is not in the classifier's cell tables either.
     asleep: bool,
+    /// `stands` has been true for it at least once: its mask was tried and
+    /// fitted. Until then a still life is checked whenever a tile around it
+    /// changed.
+    stood: bool,
 }
 
 impl Object {
@@ -661,15 +666,20 @@ impl Classifier {
         let mut woken: Vec<u64> = u.changed_tiles().iter().flat_map(near).collect();
         woken.sort_unstable();
         woken.dedup();
-        // Both go through the objects in the order of their ids.
+        // A cell-woken still life is tile-woken too: the changed cell lies in
+        // one of its halo tiles.
+        let cell_woken = self.woken_stills(u);
+        // All go through the objects in the order of their ids.
         let mut woken = woken.into_iter().peekable();
+        let mut cell_woken = cell_woken.into_iter().peekable();
 
         let mut moved: Vec<u64> = Vec::new();
         let mut failed: Vec<u64> = Vec::new();
         let mut settled: Vec<u64> = Vec::new();
-        let mut checked_stills: Vec<u64> = Vec::new();
+        let mut zone_stills: Vec<u64> = Vec::new();
         for o in self.objects.values_mut() {
             let wakes = woken.next_if_eq(&o.id).is_some();
+            let cell_wakes = cell_woken.next_if_eq(&o.id).is_some();
             if o.asleep {
                 o.age += 1;
                 o.tracked += 1;
@@ -687,9 +697,14 @@ impl Classifier {
             }
             o.age += 1;
             o.tracked += 1;
-            if (!still || wakes) && !o.stands(u, &get) {
-                failed.push(o.id);
-                continue;
+            // A still life that has stood and has no changed cell in its
+            // reach stands as it did: its mask reads nothing outside it.
+            if !still || cell_wakes || (wakes && !o.stood) {
+                if !o.stands(u, &get) {
+                    failed.push(o.id);
+                    continue;
+                }
+                o.stood = true;
             }
             if !still {
                 moved.push(o.id);
@@ -697,7 +712,8 @@ impl Classifier {
             if o.tracked == SETTLED_AFTER {
                 settled.push(o.id);
             } else if still && wakes && o.is_settled() {
-                checked_stills.push(o.id);
+                // Checked or not, it asks for its zone as before.
+                zone_stills.push(o.id);
             }
         }
         // The old cells of all moving objects are out before the new ones of
@@ -732,13 +748,45 @@ impl Classifier {
             }
         }
         if self.sleeping {
-            for id in checked_stills {
+            for id in zone_stills {
                 self.want_zone(id);
             }
         }
         for id in failed {
             self.destroy(id);
         }
+    }
+
+    /// The ids, sorted and without repeats, of the still lifes with a cell
+    /// changed by the last step inside `boundary().expand(2)`, as far as
+    /// their masks reach.
+    fn woken_stills(&self, u: &Universe) -> Vec<u64> {
+        let mut woken = Vec::new();
+        for (&t, rows) in u.changed_tiles().iter().zip(u.changed_rows()) {
+            let Some(ids) = self.still_near.get(&t) else {
+                continue;
+            };
+            let (left, top) = (t.0 * 64, t.1 * 64);
+            for &id in ids {
+                // The reach, clipped to the tile, in its own coordinates.
+                let b = self.objects[&id].boundary().expand(2);
+                let (x0, x1) = ((b.x0 - left).max(0), (b.x1 - left).min(63));
+                let (y0, y1) = ((b.y0 - top).max(0), (b.y1 - top).min(63));
+                if x0 > x1 || y0 > y1 {
+                    continue;
+                }
+                let columns = (u64::MAX >> (63 - (x1 - x0))) << x0;
+                if rows[y0 as usize..=y1 as usize]
+                    .iter()
+                    .any(|r| r & columns != 0)
+                {
+                    woken.push(id);
+                }
+            }
+        }
+        woken.sort_unstable();
+        woken.dedup();
+        woken
     }
 
     /// Tracks the known patterns among the loose cells. Where several fit, the
@@ -769,7 +817,8 @@ impl Classifier {
         matches.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         for (cells, m) in matches {
             if cells.iter().all(|&c| self.owner_of(c).is_none()) {
-                self.track(m.known, m.phase, m.anchor, 0);
+                // A mask that fits also stands.
+                self.track(m.known, m.phase, m.anchor, 0, true);
             }
         }
     }
@@ -827,7 +876,8 @@ impl Classifier {
                 .map(|cells| translate(cells, (-b.x0, -b.y0)))
                 .collect();
             let known = self.index.add_found(Periodic::from_phases(phases, 0, 0));
-            self.track(known, 0, (b.x0, b.y0), age);
+            // The observer found it; no mask was tried.
+            self.track(known, 0, (b.x0, b.y0), age, false);
         }
         // Copies that have not changed lately are matched next time.
         self.try_all = self.index.len() > known_before;
@@ -835,8 +885,9 @@ impl Classifier {
 
     /// Starts tracking a pattern whose `phases[phase]`, moved by `anchor`, is on
     /// the plane now and which has lived for `age` ticks: 0, or for a pattern
-    /// that stays in place whole periods. Its cells must be loose.
-    fn track(&mut self, known: Arc<Known>, phase: u32, anchor: Cell, age: u64) {
+    /// that stays in place whole periods. Its cells must be loose. `stood`:
+    /// its mask is known to fit now.
+    fn track(&mut self, known: Arc<Known>, phase: u32, anchor: Cell, age: u64, stood: bool) {
         let id = self.next_id;
         self.next_id += 1;
         let pattern = Arc::clone(&known.pattern);
@@ -855,6 +906,7 @@ impl Classifier {
             counted: false,
             safe_for: None,
             asleep: false,
+            stood,
         };
         for c in o.cells() {
             self.owner.insert(c, id);
@@ -1537,8 +1589,8 @@ mod tests {
         c.objects().filter(|o| o.asleep).count()
     }
 
-    #[test]
-    fn sleeping_changes_nothing_in_soups() {
+    /// The soups the sleeping and still-life tests run.
+    fn soups() -> Vec<Vec<Cell>> {
         let symmetric = generate(&SoupSpec {
             kind: SoupKind {
                 template: Template::Rect {
@@ -1550,7 +1602,7 @@ mod tests {
             },
             seed: 4,
         });
-        let mut soups = vec![
+        vec![
             strip(600, 5, 1),
             strip(600, 5, 2),
             strip(600, 5, 3),
@@ -1558,7 +1610,12 @@ mod tests {
             soup(60, 0.5, 2),
             symmetric,
             translate(&strip(600, 5, 1), (-5000, -5000)),
-        ];
+        ]
+    }
+
+    #[test]
+    fn sleeping_changes_nothing_in_soups() {
+        let mut soups = soups();
         for (i, cells) in soups.drain(..).enumerate() {
             let mut twin = Twin::new(cells, 10);
             let mut most = 0;
@@ -1571,6 +1628,188 @@ mod tests {
             }
             assert!(most > 0, "nothing ever slept in soup {i}");
         }
+    }
+
+    /// A census as `fingerprint count` pairs, in key order.
+    fn summary(census: &Census) -> String {
+        census
+            .iter()
+            .map(|(k, n)| format!("{} {n}", from_key(k).fingerprint()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Pins each of `soups()` to what the code did before still lifes were
+    /// checked only when a cell in their reach changed: the final
+    /// generation, the census and `detected()`.
+    #[test]
+    fn still_life_checks_change_nothing_in_soups() {
+        let expected: [(u64, &str, &str); 7] = [
+            (
+                2454,
+                "cc8414 77, 1f7cec 19, 60e6fb 1, 9184c3 2, fa534f 84, 0e4b52 19, 41cfc8 9, 393980 12, b5ac1e 1, 9e14dc 48, d9f6c4 1",
+                "cc8414 516, 1f7cec 68, 60e6fb 8, 9184c3 3, fa534f 539, 0e4b52 94, 41cfc8 18, e98b5c 2, 393980 84, b5ac1e 20, 9e14dc 228, 6383e6 1, d9f6c4 40",
+            ),
+            (
+                4490,
+                "cc8414 113, 1f7cec 28, 60e6fb 1, fa534f 113, 0e4b52 18, 41cfc8 14, 491fa8 4, e98b5c 3, 393980 10, b5ac1e 4, 9e14dc 71, d9f6c4 4",
+                "cc8414 772, 1f7cec 105, 60e6fb 5, 9184c3 2, fa534f 826, 0e4b52 107, 41cfc8 32, 491fa8 7, e98b5c 12, 65a2d5 1, 7712e0 2, 393980 136, b5ac1e 23, 9e14dc 329, 6383e6 1, 9cc55f 1, d9f6c4 57, ff67cd 2",
+            ),
+            (
+                2240,
+                "cc8414 77, 1f7cec 13, 60e6fb 2, c12c54 1, fa534f 87, 0e4b52 15, 41cfc8 6, e98b5c 1, 393980 12, b5ac1e 3, 9e14dc 36, d9f6c4 3",
+                "cc8414 484, 1f7cec 69, 60e6fb 5, 9184c3 6, c12c54 1, 4c8569 1, fa534f 571, 0e4b52 97, 41cfc8 15, e98b5c 7, 7712e0 1, 393980 85, b5ac1e 23, 9e14dc 259, 9cc55f 1, d9f6c4 33, ff67cd 1",
+            ),
+            (
+                1924,
+                "cc8414 45, 1f7cec 6, 60e6fb 1, fa534f 42, 0e4b52 8, 41cfc8 2, 7712e0 1, 393980 6, b5ac1e 1, 9e14dc 18, d9f6c4 1",
+                "cc8414 276, 1f7cec 25, 60e6fb 3, 9184c3 3, fa534f 317, 0e4b52 66, 41cfc8 5, e98b5c 3, 7712e0 2, 393980 47, b5ac1e 11, 9e14dc 156, 99f0bb 1, 6383e6 1, d9f6c4 26, 4fa18e 1",
+            ),
+            (
+                689,
+                "cc8414 17, 1f7cec 3, fa534f 16, 0e4b52 3, 41cfc8 2, 393980 3, b5ac1e 1, 9e14dc 8",
+                "cc8414 71, 1f7cec 9, fa534f 96, 0e4b52 11, 41cfc8 2, 393980 11, b5ac1e 2, 9e14dc 35, d9f6c4 9",
+            ),
+            (
+                738,
+                "cc8414 32, fa534f 18, 0e4b52 4, 41cfc8 2, 393980 10, b5ac1e 2, 9e14dc 4, d9f6c4 2",
+                "cc8414 140, 1f7cec 8, 60e6fb 2, fa534f 104, 0e4b52 10, 41cfc8 4, 491fa8 2, 393980 16, b5ac1e 2, 9e14dc 28, d9f6c4 6",
+            ),
+            (
+                2454,
+                "cc8414 77, 1f7cec 19, 60e6fb 1, 9184c3 2, fa534f 84, 0e4b52 19, 41cfc8 9, 393980 12, b5ac1e 1, 9e14dc 48, d9f6c4 1",
+                "cc8414 516, 1f7cec 68, 60e6fb 8, 9184c3 3, fa534f 539, 0e4b52 94, 41cfc8 18, e98b5c 2, 393980 84, b5ac1e 20, 9e14dc 228, 6383e6 1, d9f6c4 40",
+            ),
+        ];
+        let mut actual = Vec::new();
+        for cells in soups() {
+            let mut u = Universe::from_cells(cells);
+            let mut c = Classifier::new(builtin(), 10);
+            c.observe(&mut u);
+            for _ in 0..8_000 {
+                if c.settled() {
+                    break;
+                }
+                tick(&mut u, &mut c);
+            }
+            actual.push((u.generation(), summary(&c.census()), summary(c.detected())));
+        }
+        let actual: Vec<(u64, &str, &str)> = actual
+            .iter()
+            .map(|(g, census, detected)| (*g, census.as_str(), detected.as_str()))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    /// After each of 10 ticks of `cells`, `woken_stills` is exactly the one
+    /// block, which is still tracked at the end.
+    fn wakes_the_block_every_tick(cells: Vec<Cell>) {
+        let (mut u, mut c) = run(cells, 0);
+        let mut block = None;
+        for _ in 0..10 {
+            tick(&mut u, &mut c);
+            let at = u.generation();
+            let stills: Vec<u64> = c.objects().filter(|o| o.is_still()).map(|o| o.id).collect();
+            assert_eq!(stills.len(), 1, "still lifes at {at}");
+            block.get_or_insert(stills[0]);
+            assert_eq!(c.woken_stills(&u), [stills[0]], "at {at}");
+        }
+        let block = c.objects().find(|o| Some(o.id) == block);
+        assert!(block.is_some_and(|o| o.pattern.key == key(BLOCK)));
+    }
+
+    #[test]
+    fn a_blinker_in_the_same_tile_does_not_wake_a_block() {
+        let mut cells = at(BLOCK, 0, 0);
+        cells.extend(at(BLINKER, 30, 30));
+        let (mut u, mut c) = run(cells, 0);
+        for _ in 0..10 {
+            tick(&mut u, &mut c);
+            assert!(c.woken_stills(&u).is_empty(), "at {}", u.generation());
+        }
+        assert!(c.objects().any(|o| o.pattern.key == key(BLOCK)));
+    }
+
+    #[test]
+    fn a_change_two_cells_away_wakes_a_block() {
+        let mut cells = at(BLOCK, 10, 10);
+        cells.extend(at(BLINKER, 13, 13));
+        wakes_the_block_every_tick(cells);
+    }
+
+    #[test]
+    fn a_change_across_a_tile_edge_wakes_the_still_life() {
+        let mut cells = at(BLOCK, 62, 10);
+        cells.extend(at(BLINKER, 65, 13));
+        wakes_the_block_every_tick(cells);
+    }
+
+    #[test]
+    fn a_change_across_a_tile_corner_wakes_the_still_life() {
+        let mut cells = at(BLOCK, 62, 62);
+        cells.extend(at(BLINKER, 65, 65));
+        wakes_the_block_every_tick(cells);
+    }
+
+    #[test]
+    fn a_change_wakes_a_still_life_at_negative_coordinates() {
+        let mut cells = at(BLOCK, -2, -2);
+        cells.extend(at(BLINKER, 1, 1));
+        wakes_the_block_every_tick(cells);
+    }
+
+    #[test]
+    fn a_change_at_the_low_corner_wakes_a_block() {
+        // The blinker's cell (8, 8) toggles.
+        let mut cells = at(BLOCK, 10, 10);
+        cells.extend(at(BLINKER, 6, 8));
+        wakes_the_block_every_tick(cells);
+    }
+
+    #[test]
+    fn a_change_in_a_negative_tile_wakes_a_block() {
+        // The blinker's cell (-12, -12) toggles, in tile (-1, -1).
+        let mut cells = at(BLOCK, -10, -10);
+        cells.extend(at(BLINKER, -14, -12));
+        wakes_the_block_every_tick(cells);
+    }
+
+    #[test]
+    fn checked_or_not_still_lifes_stand_in_soups() {
+        let mut never_stood = 0;
+        for (i, cells) in soups().into_iter().enumerate() {
+            let mut u = Universe::from_cells(cells);
+            let mut c = Classifier::new(builtin(), 10);
+            c.observe(&mut u);
+            for _ in 0..8_000 {
+                if c.settled() {
+                    break;
+                }
+                tick(&mut u, &mut c);
+                let at = u.generation();
+                let get = u.getter();
+                let changed: BTreeSet<TileCoord> = u.changed_tiles().iter().copied().collect();
+                for o in c.objects().filter(|o| o.is_still() && !o.asleep) {
+                    if o.stood {
+                        assert!(o.stands(&u, &get), "{} in soup {i} at {at}", o.id);
+                    } else {
+                        never_stood += 1;
+                    }
+                    let tile_woken = o.halo_tiles().iter().any(|t| changed.contains(t));
+                    if o.tracked > 0 && tile_woken {
+                        assert!(
+                            o.stands(&u, &get),
+                            "tile-woken {} in soup {i} at {at}",
+                            o.id
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            never_stood > 0,
+            "no still life was tracked without having stood"
+        );
     }
 
     #[test]
