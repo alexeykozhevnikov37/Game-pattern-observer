@@ -399,8 +399,9 @@ impl Classifier {
         }
     }
 
-    /// The loose cells of tile `t`. A recorded tile has none.
-    fn loose_in(&self, u: &Universe, t: TileCoord) -> Rows {
+    /// The live cells of tile `t` that no object owns, as of the last
+    /// `observe`. A recorded tile has none.
+    pub fn loose_rows(&self, u: &Universe, t: TileCoord) -> [u64; 64] {
         if self.records.is_recorded(t) {
             EMPTY
         } else {
@@ -417,6 +418,11 @@ impl Classifier {
     /// Live cells owned by no object, as of the last `observe`.
     pub fn loose_count(&self) -> u64 {
         self.loose
+    }
+
+    /// The number of sleeping objects, as of the last `observe`.
+    pub fn asleep_count(&self) -> usize {
+        self.objects.values().filter(|o| o.asleep).count()
     }
 
     /// Tracked objects in creation order.
@@ -813,7 +819,7 @@ impl Classifier {
             if !everywhere && !near() {
                 continue;
             }
-            let loose = self.loose_in(u, t);
+            let loose = self.loose_rows(u, t);
             if loose == EMPTY {
                 continue;
             }
@@ -1462,6 +1468,16 @@ mod tests {
                 break;
             }
         }
+    }
+
+    #[test]
+    fn loose_rows_are_the_cells_without_an_owner() {
+        let mut cells = at(BLOCK, 0, 0);
+        cells.push((10, 7));
+        let (u, c) = run(cells, 0);
+        let mut lone = EMPTY;
+        lone[7] = 1 << 10;
+        assert_eq!(c.loose_rows(&u, (0, 0)), lone);
     }
 
     #[test]

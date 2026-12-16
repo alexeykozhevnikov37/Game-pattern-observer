@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use life_core::classifier::{Classifier, Object};
 use life_core::pattern::Category;
 use life_core::{Cell, Rect, Universe};
 
@@ -32,13 +33,7 @@ pub fn render(
     h: usize,
     rgba: &mut [u8],
 ) {
-    assert_eq!(rgba.len(), w * h * 4, "picture buffer of the wrong size");
-    let (all, _) = rgba.as_chunks_mut::<4>();
-    all.fill(BLACK);
-    let size = (w as f32, h as f32);
-    let (x0, y0) = view.cell_at(size, (0.0, 0.0));
-    let (x1, y1) = view.cell_at(size, size);
-    let visible = Rect { x0, y0, x1, y1 };
+    let visible = clear(view, w, h, rgba);
 
     let mut cells = Vec::new();
     for tile in u.tiles_in(visible) {
@@ -61,6 +56,69 @@ pub fn render(
             }
         }
     }
+}
+
+/// The picture [`render`] gives with every cell looked up in `classifier`,
+/// painted object by object instead. Valid right after an `observe`.
+pub fn render_classified(
+    u: &Universe,
+    classifier: &Classifier,
+    view: &View,
+    w: usize,
+    h: usize,
+    rgba: &mut [u8],
+) {
+    let visible = clear(view, w, h, rgba);
+    let mut paint = |c: Cell, colour: [u8; 4]| {
+        if !visible.contains(c) {
+            return;
+        }
+        let columns = pixels(c.0, view.centre.0, view.px_per_cell, w);
+        for y in pixels(c.1, view.centre.1, view.px_per_cell, h) {
+            for x in columns.clone() {
+                rgba[(y * w + x) * 4..][..4].copy_from_slice(&colour);
+            }
+        }
+    };
+
+    let shown: Vec<&Object> = classifier
+        .objects()
+        .filter(|o| o.boundary().intersects(&visible))
+        .collect();
+    // In ascending priority, so that a later colour may simply overwrite.
+    for category in [
+        Category::Still,
+        Category::Oscillator,
+        Category::Ship,
+        Category::Other,
+    ] {
+        for o in shown.iter().filter(|o| o.category() == category) {
+            for c in o.cells() {
+                paint(c, colour(Some(category)));
+            }
+        }
+    }
+    let other = colour(Some(Category::Other));
+    for tile in u.tiles_in(visible) {
+        for (y, mut row) in (tile.1 * 64..).zip(classifier.loose_rows(u, tile)) {
+            while row != 0 {
+                let x = tile.0 * 64 + row.trailing_zeros() as i32;
+                row &= row - 1;
+                paint((x, y), other);
+            }
+        }
+    }
+}
+
+/// Clears the picture and returns the cells that show in it.
+fn clear(view: &View, w: usize, h: usize, rgba: &mut [u8]) -> Rect {
+    assert_eq!(rgba.len(), w * h * 4, "picture buffer of the wrong size");
+    let (all, _) = rgba.as_chunks_mut::<4>();
+    all.fill(BLACK);
+    let size = (w as f32, h as f32);
+    let (x0, y0) = view.cell_at(size, (0.0, 0.0));
+    let (x1, y1) = view.cell_at(size, size);
+    Rect { x0, y0, x1, y1 }
 }
 
 /// The pixels, out of `len` along one axis, that the cell at `c` paints: those
@@ -90,6 +148,10 @@ fn priority(colour: &[u8]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use life_core::catalogue::Catalogue;
+    use life_core::index::PatternIndex;
+    use life_core::sim::{EVICT_DELAY, Simulation};
+    use life_core::soup::{SoupKind, SoupSpec, Symmetry, Template, generate};
 
     fn view(px_per_cell: f64) -> View {
         View {
@@ -169,5 +231,105 @@ mod tests {
         let p = picture(&[((0, 0), None)], view(4.0), 16, 12);
         assert_eq!(p.iter().filter(|&&q| q == WHITE).count(), 16);
         assert_eq!(p.iter().filter(|&&q| q == BLACK).count(), 16 * 12 - 16);
+    }
+
+    const W: usize = 200;
+    const H: usize = 160;
+
+    /// The picture by looking every cell up, checked to equal the one painted
+    /// object by object.
+    fn same_pictures(u: &Universe, c: &Classifier, view: View) -> Vec<[u8; 4]> {
+        // Filled with rubbish, so that unpainted pixels are noticed.
+        let mut looked_up = vec![7; W * H * 4];
+        render(
+            u,
+            &|cell| Some(c.category_at(cell)),
+            &view,
+            W,
+            H,
+            &mut looked_up,
+        );
+        let mut classified = vec![7; W * H * 4];
+        render_classified(u, c, &view, W, H, &mut classified);
+        let looked_up = looked_up.as_chunks::<4>().0;
+        let classified = classified.as_chunks::<4>().0;
+        let differs = looked_up.iter().zip(classified).position(|(a, b)| a != b);
+        assert_eq!(
+            differs,
+            None,
+            "first differing pixel, at generation {} and {} px per cell",
+            u.generation(),
+            view.px_per_cell
+        );
+        classified.to_vec()
+    }
+
+    #[test]
+    fn classified_picture_equals_the_looked_up_one() {
+        for seed in 0..5 {
+            let cells = generate(&SoupSpec {
+                kind: SoupKind {
+                    template: Template::Rect {
+                        m: 64,
+                        n: 64,
+                        p: 0.5,
+                    },
+                    symmetry: Symmetry::None,
+                },
+                seed,
+            });
+            let index = PatternIndex::new(&Catalogue::etalon());
+            let mut sim = Simulation::new(&cells, index, EVICT_DELAY);
+            for generation in [0, 1, 30, 300] {
+                while sim.universe.generation() < generation && sim.outcome().is_none() {
+                    sim.step();
+                }
+                for px_per_cell in [0.4, 1.0, 3.0] {
+                    same_pictures(&sim.universe, &sim.classifier, view(px_per_cell));
+                }
+            }
+        }
+    }
+
+    /// A block at (61, 20) and a blinker at (40, 20), run until both sleep.
+    fn sleepers() -> (Universe, Classifier) {
+        let block = [(61, 20), (62, 20), (61, 21), (62, 21)];
+        let blinker = [(40, 20), (41, 20), (42, 20)];
+        let mut u = Universe::from_cells(block.into_iter().chain(blinker));
+        let index = PatternIndex::new(&Catalogue::etalon());
+        let mut c = Classifier::new(index, EVICT_DELAY);
+        c.observe(&mut u);
+        for _ in 0..80 {
+            u.step();
+            c.observe(&mut u);
+        }
+        assert_eq!(c.asleep_count(), 2);
+        (u, c)
+    }
+
+    #[test]
+    fn sleeping_objects_are_painted_like_the_others() {
+        let (u, c) = sleepers();
+        for px_per_cell in [0.4, 1.0, 3.0] {
+            let view = View {
+                centre: (50.0, 20.0),
+                px_per_cell,
+            };
+            let p = same_pictures(&u, &c, view);
+            assert!(p.contains(&YELLOW), "{px_per_cell}");
+            assert!(p.contains(&GREEN), "{px_per_cell}");
+        }
+    }
+
+    #[test]
+    fn a_partly_visible_object_is_painted_where_it_shows() {
+        let (u, c) = sleepers();
+        // Shows x >= 62: one column of the block.
+        let view = View {
+            centre: (162.0, 20.0),
+            px_per_cell: 1.0,
+        };
+        let p = same_pictures(&u, &c, view);
+        assert_eq!(p.iter().filter(|&&q| q == YELLOW).count(), 2);
     }
 }

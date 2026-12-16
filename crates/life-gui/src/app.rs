@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use eframe::egui;
 use life_core::catalogue::{Catalogue, CatalogueError, display_name};
+use life_core::classifier::Classifier;
 use life_core::index::PatternIndex;
 use life_core::pattern::{Category, PatternKey, Periodic, from_key};
 use life_core::rle::RleError;
@@ -18,7 +19,7 @@ use crate::canvas;
 use crate::dialogs::{self, Choice, NewSimForm, PatternChoice, PatternDialog};
 use crate::edit::{Editor, Press, Tool};
 use crate::graph::History;
-use crate::render::render;
+use crate::render::{render, render_classified};
 use crate::stats_panel::{self, PanelEvent};
 use crate::view::View;
 use crate::worker::{
@@ -312,11 +313,10 @@ impl App {
             }
             Sim::Finished(sim) if self.rendered != Some(key) => {
                 self.rendered = Some(key);
-                let category = |c| Some(sim.classifier.category_at(c));
-                Some(draw(
+                Some(draw_classified(
                     &mut self.rgba,
                     &sim.universe,
-                    &category,
+                    &sim.classifier,
                     &self.view,
                     self.size,
                 ))
@@ -761,6 +761,19 @@ fn draw<'a>(
 ) -> (&'a [u8], (usize, usize)) {
     rgba.resize(size.0 * size.1 * 4, 0);
     render(u, category, view, size.0, size.1, rgba);
+    (rgba.as_slice(), size)
+}
+
+/// [`draw`] for a universe whose cells `classifier` knows.
+fn draw_classified<'a>(
+    rgba: &'a mut Vec<u8>,
+    u: &Universe,
+    classifier: &Classifier,
+    view: &View,
+    size: (usize, usize),
+) -> (&'a [u8], (usize, usize)) {
+    rgba.resize(size.0 * size.1 * 4, 0);
+    render_classified(u, classifier, view, size.0, size.1, rgba);
     (rgba.as_slice(), size)
 }
 
