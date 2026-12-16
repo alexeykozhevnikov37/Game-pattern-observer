@@ -1225,11 +1225,7 @@ mod tests {
         app.form_open = false;
         app.set_editing(&BLOCK);
         run_frame(&ctx, &mut app);
-        let sim = Simulation::new(
-            &BLOCK,
-            PatternIndex::new(&Catalogue::etalon()),
-            EVICT_DELAY,
-        );
+        let sim = Simulation::new(&BLOCK, PatternIndex::new(&Catalogue::etalon()), EVICT_DELAY);
         let worker = Worker::spawn(sim, Arc::clone(&app.catalogue), Box::new(|| panic!("boom")));
         app.start_cells = BLOCK.to_vec();
         app.sim = Sim::Live(worker);

@@ -85,11 +85,7 @@ fn huge_soup_fast() {
     const GENERATIONS: u64 = 2_000;
     let cells = soup(2000, 2000, 1);
     let start = Instant::now();
-    let (r, _) = run_fast_checks_only(
-        &cells,
-        PatternIndex::new(&Catalogue::etalon()),
-        GENERATIONS,
-    );
+    let (r, _) = run_fast_checks_only(&cells, PatternIndex::new(&Catalogue::etalon()), GENERATIONS);
     let elapsed = start.elapsed();
     println!(
         "2000x2000 soup, run_fast to generation {}: {elapsed:?}",
@@ -113,11 +109,7 @@ fn huge_soup_live_overhead() {
     let bare = start.elapsed();
 
     let start = Instant::now();
-    let mut sim = Simulation::new(
-        &cells,
-        PatternIndex::new(&Catalogue::etalon()),
-        EVICT_DELAY,
-    );
+    let mut sim = Simulation::new(&cells, PatternIndex::new(&Catalogue::etalon()), EVICT_DELAY);
     while sim.universe.generation() < GENERATIONS {
         assert!(sim.step().is_none(), "the huge soup settled early");
     }
@@ -152,11 +144,7 @@ fn settled_strip_step_time() {
     const CALM_FROM: u64 = 4_500;
     let mut best: Option<(Duration, Duration)> = None;
     for _ in 0..3 {
-        let mut sim = Simulation::new(
-            &cells,
-            PatternIndex::new(&Catalogue::etalon()),
-            EVICT_DELAY,
-        );
+        let mut sim = Simulation::new(&cells, PatternIndex::new(&Catalogue::etalon()), EVICT_DELAY);
         let (mut chaotic, mut calm) = (Duration::ZERO, Duration::ZERO);
         let outcome = loop {
             let start = Instant::now();
