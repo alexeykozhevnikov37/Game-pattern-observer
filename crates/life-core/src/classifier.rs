@@ -36,7 +36,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::index::{Known, PatternIndex, WALK_CELLS};
 use crate::observe::{AreaBits, AreaCoord, Observer, area_of, lcm};
 use crate::pattern::{Category, PatternKey, Periodic};
-use crate::safety::{DIRECTIONS, is_safe, project};
+use crate::safety::{DIRECTIONS, Extents, is_safe_extents, project};
 use crate::shape::{bbox, translate};
 use crate::{Cell, PERIOD_LIMIT, Rect, TileCoord, Universe};
 
@@ -119,6 +119,18 @@ impl Object {
     /// The object's cells now, sorted.
     pub fn cells(&self) -> Vec<Cell> {
         translate(&self.pattern.cells_at(self.time()), self.anchor)
+    }
+
+    /// How far the object's cells reach along each of [`DIRECTIONS`], `ahead`
+    /// ticks from now.
+    fn extents(&self, ahead: u64) -> Extents {
+        let mut extents = self.pattern.extents_at(self.time() + ahead);
+        for ((min, max), u) in extents.iter_mut().zip(DIRECTIONS) {
+            let by = project(self.anchor, u);
+            *min += by;
+            *max += by;
+        }
+        extents
     }
 
     /// True if the pattern stands on the plane as predicted for now.
@@ -799,10 +811,8 @@ impl<'a> Frontier<'a> {
                     });
                     fleets.len() - 1
                 });
-            for c in o.cells() {
-                for (max, dir) in fleets[i].max.iter_mut().zip(DIRECTIONS) {
-                    *max = (*max).max(project(c, dir));
-                }
+            for (max, (_, reach)) in fleets[i].max.iter_mut().zip(o.extents(0)) {
+                *max = (*max).max(reach);
             }
         }
         Frontier {
@@ -817,10 +827,10 @@ impl<'a> Frontier<'a> {
     /// among them, do not count against it.
     fn is_safe(&self, ship: &Object) -> bool {
         let velocity = Velocity::of(&ship.pattern);
-        let upcoming: Vec<Vec<Cell>> = (0..u64::from(ship.pattern.period))
-            .map(|k| translate(&ship.pattern.cells_at(ship.time() + k), ship.anchor))
+        let upcoming: Vec<Extents> = (0..u64::from(ship.pattern.period))
+            .map(|k| ship.extents(k))
             .collect();
-        is_safe(&upcoming, (velocity.dx, velocity.dy), &|dir| {
+        is_safe_extents(&upcoming, (velocity.dx, velocity.dy), &|dir| {
             let i = DIRECTIONS
                 .iter()
                 .position(|&d| d == dir)
@@ -1215,6 +1225,112 @@ mod tests {
         }
         assert!(u.generation() > 50, "lost at {}", u.generation());
         assert!(c.evicted().is_empty());
+    }
+
+    /// The §7 verdict for object `id`, from cells alone: every live cell that
+    /// belongs to no confirmed ship of the same velocity counts against it.
+    fn safe_by_cells(c: &Classifier, u: &Universe, id: u64) -> bool {
+        let ship = &c.objects[&id];
+        let velocity = Velocity::of(&ship.pattern);
+        let upcoming: Vec<Vec<Cell>> = (0..u64::from(ship.pattern.period))
+            .map(|k| translate(&ship.pattern.cells_at(ship.time() + k), ship.anchor))
+            .collect();
+        let others: Vec<Cell> = u
+            .cells()
+            .into_iter()
+            .filter(|cell| {
+                !c.owner.get(cell).is_some_and(|other| {
+                    let other = &c.objects[other];
+                    other.is_confirmed_ship() && Velocity::of(&other.pattern).same(velocity)
+                })
+            })
+            .collect();
+        crate::safety::is_safe(&upcoming, (velocity.dx, velocity.dy), &|dir| {
+            others.iter().map(|&cell| project(cell, dir)).max()
+        })
+    }
+
+    /// The glider heading `course` per period, `phase` ticks on, with the
+    /// top-left corner of its box at `(x, y)`.
+    fn glider_heading(course: (i32, i32), phase: u64, x: i32, y: i32) -> Vec<Cell> {
+        use crate::pattern::{Verdict, solo};
+        use crate::shape::{normalize, orientations};
+
+        let glider = rle::parse(GLIDER).unwrap().cells;
+        let pattern = orientations(&glider)
+            .iter()
+            .find_map(|cells| match solo(&normalize(cells).0) {
+                Verdict::Periodic(p) if (p.dx, p.dy) == course => Some(p),
+                _ => None,
+            })
+            .expect("a glider on every diagonal course");
+        translate(&normalize(&pattern.cells_at(phase)).0, (x, y))
+    }
+
+    /// Two gliders. A heads (1, 1) from the origin in phase `pa`. B heads
+    /// `course` in phase `pb` from where, at lane 0, both reach (24, 24)
+    /// together; `lane` moves it sideways.
+    fn glider_pair(course: (i32, i32), pa: u64, pb: u64, lane: i32) -> Vec<Cell> {
+        let (x, y) = match course {
+            (-1, -1) => (48 + lane, 48),
+            (-1, 1) => (48 + lane, 0),
+            (1, -1) => (lane, 48),
+            _ => panic!("no start for course {course:?}"),
+        };
+        let mut cells = glider_heading((1, 1), pa, 0, 0);
+        cells.extend(glider_heading(course, pb, x, y));
+        cells
+    }
+
+    #[test]
+    fn two_gliders_extents_agree_with_cells_and_safe_means_safe() {
+        // Head-on, and both courses at 90°.
+        for course in [(-1, -1), (-1, 1), (1, -1)] {
+            let (mut clashes, mut misses, mut safe_verdicts) = (0, 0, 0);
+            for (pa, pb) in (0..4).flat_map(|a| (0..4).map(move |b| (a, b))) {
+                for lane in -8..=8 {
+                    let case = format!("course {course:?}, phases {pa} {pb}, lane {lane}");
+                    let (mut u, mut c) = start(glider_pair(course, pa, pb, lane), u32::MAX);
+                    let mut judged_safe: BTreeSet<u64> = BTreeSet::new();
+                    for _ in 0..200 {
+                        tick(&mut u, &mut c);
+                        let ships: Vec<u64> = c
+                            .objects()
+                            .filter(|o| o.is_confirmed_ship())
+                            .map(|o| o.id)
+                            .collect();
+                        for &id in &ships {
+                            let safe = c.ship_is_safe(id, &u);
+                            assert_eq!(
+                                safe,
+                                safe_by_cells(&c, &u, id),
+                                "{case} at {}",
+                                u.generation()
+                            );
+                            if safe {
+                                judged_safe.insert(id);
+                                safe_verdicts += 1;
+                            }
+                        }
+                        // A glider once judged safe is still tracked.
+                        assert!(
+                            judged_safe.iter().all(|id| ships.contains(id)),
+                            "{case} at {}",
+                            u.generation()
+                        );
+                    }
+                    if c.census().get(&key(GLIDER)).copied().unwrap_or(0) == 2 {
+                        misses += 1;
+                    } else {
+                        clashes += 1;
+                    }
+                }
+            }
+            assert!(
+                clashes > 0 && misses > 0 && safe_verdicts > 0,
+                "{course:?}: {clashes} clashes, {misses} misses, {safe_verdicts} safe verdicts"
+            );
+        }
     }
 
     #[test]
