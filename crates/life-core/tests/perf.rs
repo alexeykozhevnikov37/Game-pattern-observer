@@ -13,6 +13,19 @@
 //! | huge_soup_fast           | <= 60 s      | 11.8 s               | 11.4 s               |
 //! | huge_soup_live_overhead  | <= 5x bare   | 41.3x (45.9 s / 1.10 s) | 21.3x (23.3 s / 1.10 s) |
 //!
+//! Measured 2026-12-16, after patterns sleep while their tiles repeat a recorded
+//! cycle (sleeping patterns design). The machine was not quiet that day: the
+//! same run varied up to threefold, so old and new were run in turn.
+//!
+//! | check                    | budget       | before               | now                  |
+//! |--------------------------|--------------|----------------------|----------------------|
+//! | settled_strip_step_time  | <= 1.0 ms    | 1.5 ms a step        | 0.7 ms a step        |
+//! | huge_soup_live_overhead  | <= 5x bare   | 32.6 s, 94.8 s, 90.4 s | 29.1 s, 40.9 s, 66.3 s |
+//!
+//! In the calm part of the strip the engine's own step is now about 0.43 ms of
+//! the 0.7 ms, and the classifier about 0.28 ms: going through all objects to
+//! age them, comparing recorded tiles, and judging the ships.
+//!
 //! Two budgets are still missed. In the huge live soup the engine's own step
 //! is about a twentieth of the time. The rest is split roughly evenly between
 //! checking tracked objects against their next phase, matching masks around
@@ -23,7 +36,7 @@ use std::time::{Duration, Instant};
 use life_core::catalogue::Catalogue;
 use life_core::fast::{run_fast, run_fast_checks_only};
 use life_core::index::PatternIndex;
-use life_core::sim::{EVICT_DELAY, Simulation};
+use life_core::sim::{EVICT_DELAY, Outcome, Simulation};
 use life_core::soup::{SoupKind, SoupSpec, Symmetry, Template, generate};
 use life_core::{Cell, Universe};
 
@@ -106,4 +119,59 @@ fn huge_soup_live_overhead() {
     );
     assert_eq!(sim.classifier.counts().total(), u.population());
     assert!(ratio <= 5.0, "{ratio:.2}x, budget 5x");
+}
+
+/// The long strip the owner watches in the GUI. From about generation 4,500
+/// on it is ash that mostly sleeps, with gliders flying away; now and then
+/// one of them hits something and a few cells are red for a while.
+#[test]
+#[ignore = "timing: run in release with --ignored --nocapture"]
+fn settled_strip_step_time() {
+    let cells = generate(&SoupSpec {
+        kind: SoupKind {
+            template: Template::Rect {
+                m: 4000,
+                n: 5,
+                p: 0.5,
+            },
+            symmetry: Symmetry::None,
+        },
+        seed: 1,
+    });
+    // The best of three runs: anything else busy on the machine only adds.
+    const CALM_FROM: u64 = 4_500;
+    let mut best: Option<(Duration, Duration)> = None;
+    for _ in 0..3 {
+        let mut sim = Simulation::new(
+            &cells,
+            PatternIndex::new(&Catalogue::builtin()),
+            EVICT_DELAY,
+        );
+        let (mut chaotic, mut calm) = (Duration::ZERO, Duration::ZERO);
+        let outcome = loop {
+            let start = Instant::now();
+            let outcome = sim.step();
+            if sim.universe.generation() <= CALM_FROM {
+                chaotic += start.elapsed();
+            } else {
+                calm += start.elapsed();
+            }
+            if let Some(outcome) = outcome {
+                break outcome;
+            }
+        };
+        assert_eq!(
+            (outcome, sim.universe.generation()),
+            (Outcome::Settled, 9_771)
+        );
+        if best.is_none_or(|(_, c)| calm < c) {
+            best = Some((chaotic, calm));
+        }
+    }
+    let (chaotic, calm) = best.expect("three runs");
+    let mean = calm.as_secs_f64() * 1e3 / (9_771 - CALM_FROM) as f64;
+    println!(
+        "4000x5 soup: {chaotic:?} to generation {CALM_FROM}, then {calm:?}, {mean:.2} ms a step"
+    );
+    assert!(mean <= 1.0, "{mean:.2} ms a calm step, budget 1.0 ms");
 }

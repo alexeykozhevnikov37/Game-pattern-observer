@@ -1,6 +1,11 @@
 # Sleeping patterns and stored ship extents: short design
 
-Date: 2026-12-16. Status: approved, not yet implemented.
+Date: 2026-12-16. Status: approved and implemented.
+
+Outcome: results are identical on every step. A step in the settled stretch
+went from about 1.5 ms to about 0.7 ms, short of the 0.4 ms goal below: the
+engine's own step turned out to be about 0.43 ms there, not the 0.3 ms assumed,
+and it is outside this change.
 
 Items marked **(call)** were decided by the designer, not the owner.
 

@@ -53,7 +53,9 @@ recognised **(call)**. If two entries match the same cells, the larger wins
 
 After a match the pattern is tracked: each tick its predicted next phase is
 checked the same way, and a failure destroys it. A still life is rechecked only
-when something near it changes. As today, a match gets its colour after holding
+when something near it changes. Neither is rechecked while its surroundings are
+proven to repeat (see the
+[sleeping patterns design](2026-12-16-sleeping-patterns-design.md)). As today, a match gets its colour after holding
 for one full period, so chance matches in chaos do not flash **(call)**.
 
 ## Finding unknown patterns by observing

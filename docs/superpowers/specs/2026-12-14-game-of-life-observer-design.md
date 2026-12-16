@@ -163,6 +163,9 @@ Summary; the details are in the
 3. A match is tracked: each tick it must show its predicted next phase and
    still satisfy the independence rule, otherwise it is destroyed and its cells
    become "other". It receives its category after holding for one full period.
+   A tracked pattern whose surroundings are proven to repeat is not re-checked
+   until they change (see the
+   [sleeping patterns design](2026-12-16-sleeping-patterns-design.md)).
 4. Unknown still lifes and oscillators are found by watching the real
    simulation: when an area of 16×16 cells keeps repeating with a period of at
    most 60, its cells are recorded for one full period and split into patterns
