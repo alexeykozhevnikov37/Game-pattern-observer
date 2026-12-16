@@ -385,7 +385,7 @@ fn neighbourhood((x, y): Cell, alive: &dyn Fn(Cell) -> bool) -> u8 {
 #[cfg(test)]
 pub(crate) fn builtin() -> PatternIndex {
     static INDEX: std::sync::LazyLock<PatternIndex> =
-        std::sync::LazyLock::new(|| PatternIndex::new(&Catalogue::builtin()));
+        std::sync::LazyLock::new(|| PatternIndex::new(&Catalogue::etalon()));
     INDEX.clone()
 }
 
@@ -487,7 +487,7 @@ mod tests {
     /// Calls `check(name, key, placed cells, matches at their first cell)` for
     /// every phase and orientation of every builtin entry.
     fn for_every_form(check: impl Fn(&str, &PatternKey, &[Cell], &[Match])) {
-        let catalogue = Catalogue::builtin();
+        let catalogue = Catalogue::etalon();
         let index = PatternIndex::new(&catalogue);
         for entry in catalogue.entries() {
             let key = key(&entry.rle);

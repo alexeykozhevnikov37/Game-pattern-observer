@@ -1,115 +1,1045 @@
 {
   "version": 1,
   "patterns": [
-    {"name": "block", "rle": "2o$2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "blinker", "rle": "o$o$o!", "category": "oscillator", "period": 2, "dx": 0, "dy": 0},
-    {"name": "beehive", "rle": "bo$obo$obo$bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "glider", "rle": "3o$2bo$bo!", "category": "ship", "period": 4, "dx": 1, "dy": -1},
-    {"name": "loaf", "rle": "b2o$o2bo$bobo$2bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "boat", "rle": "b2o$obo$bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "ship", "rle": "2o$obo$b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "tub", "rle": "bo$obo$bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "pond", "rle": "b2o$o2bo$o2bo$b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "long boat", "rle": "bo$obo$bobo$2b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "toad", "rle": "o$2o$2o$bo!", "category": "oscillator", "period": 2, "dx": 0, "dy": 0},
-    {"name": "ship-tie", "rle": "4b2o$3bobo$3b2o$b2o$obo$2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "beacon", "rle": "2o$o$3bo$2b2o!", "category": "oscillator", "period": 2, "dx": 0, "dy": 0},
-    {"name": "barge", "rle": "bo$obo$bobo$2bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "bi-loaf", "rle": "4b2o$3bo2bo$3bobo$b2obo$o2bo$obo$bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "mango", "rle": "bo$obo$o2bo$bobo$2bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "eater 1", "rle": "2o$bo$bobo$2b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "lwss", "rle": "b2o$3o$2obo$b3o$2bo!", "category": "ship", "period": 4, "dx": 0, "dy": 2},
-    {"name": "long barge", "rle": "bo$obo$bobo$2bobo$3bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "aircraft carrier", "rle": "2o$o$2bo$b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "pulsar", "rle": "2b2o5b2o$3b2o3b2o$o2bobobobo2bo$3ob2ob2ob3o$bobobobobobo$2b3o3b3o2$2b3o3b3o$bobobobobobo$3ob2ob2ob3o$o2bobobobo2bo$3b2o3b2o$2b2o5b2o!", "category": "oscillator", "period": 3, "dx": 0, "dy": 0},
-    {"name": "paperclip", "rle": "b2o$ob3o$o4bo$b3obo$3b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "mwss", "rle": "b2o$2ob3o$b5o$2b3o!", "category": "ship", "period": 4, "dx": -2, "dy": 0},
-    {"name": "long ship", "rle": "2o$obo$bobo$2b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "integral sign", "rle": "2o$obo$2bo$2bobo$3b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "shillelagh", "rle": "2o$obo$2bo$bo$b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "boat-tie", "rle": "4bo$3bobo$3b2o$b2o$obo$bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "snake", "rle": "2o$o$bo$2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "big s", "rle": "3b2o$3bobo$5bo$b4o$o$obo$b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "bi-pond", "rle": "4b2o$3bo2bo$3bo2bo$b2ob2o$o2bo$o2bo$b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "boat with tail", "rle": "2o$bo$bobo$2bobo$3b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "boat tie ship", "rle": "4bo$3bobo$3b2o$b2o$obo$2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "hat", "rle": "3bo$b3o$o$b3o$3bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "very long ship", "rle": "2o$obo$bobo$2bobo$3b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "hwss", "rle": "b2o$2ob4o$b6o$2b4o!", "category": "ship", "period": 4, "dx": -2, "dy": 0},
-    {"name": "very long boat", "rle": "bo$obo$bobo$2bobo$3b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "tub with tail", "rle": "2o$bo$bobo$2bobo$3bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "table and table", "rle": "o2bo$4o2$4o$o2bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "dead spark coil", "rle": "2o3b2o$obobobo$2bobo$obobobo$2o3b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "canoe", "rle": "2o$obo$3bo$4bo$3b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "beehive on dock", "rle": "2o3bo$obobobo$2bobobo$2bo2bo$obo$2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "cis-mirrored r-bee", "rle": "b2ob2o$obobobo$obobobo$bo3bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "moose antlers", "rle": "2o5b2o$o7bo$b3ob3o$3bobo$4bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "block on table", "rle": "o2bo$4o2$2b2o$2b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "block on dock", "rle": "2o$obob2o$2bob2o$2bo$obo$2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "scorpion", "rle": "bo$obob2o$obobobo$b2o3bo$3b3o$3bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "beehive with tail", "rle": "2o$bo$bob2o$2bo2bo$3b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "twin hat", "rle": "4bo$2obobob2o$bobobobo$bobobobo$2bo3bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "loop", "rle": "bobo$ob2o$o$b3o$3bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "long snake", "rle": "2o$o$bo$2bo$b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "fourteener", "rle": "b2o$obo2b2o$o5bo$b5o$3bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "pentadecathlon", "rle": "bo$bo$obo$bo$bo$bo$bo$obo$bo$bo!", "category": "oscillator", "period": 15, "dx": 0, "dy": 0},
-    {"name": "bookends", "rle": "2o3b2o$obobobo$2bobo$b2ob2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "cis-boat with tail", "rle": "2o$bo$bob2o$2bobo$3bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "cis-rotated hook", "rle": "4b2o$2o2bo$obobobo$2bo2b2o$b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "elevener", "rle": "4b2o$5bo$2b3o$2bo$obo$2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "mirrored dock", "rle": "2o2b2o$o4bo$b4o2$b4o$o4bo$2o2b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "block on cap", "rle": "2ob2o$2obobo$3bobo$3b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "trans-loaf with tail", "rle": "3b2o$2bo2bo$2bobo$3bo$3o$o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "cis-shillelagh", "rle": "2o$o$bo2b2o$2bo2bo$3b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "trans-mirrored r-bee", "rle": "bo$obob2o$obobobo$b2obobo$5bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "clock", "rle": "2bo$2o$2b2o$bo!", "category": "oscillator", "period": 2, "dx": 0, "dy": 0},
-    {"name": "trans-block on long hook", "rle": "2ob2o$2obo$3bo$3bobo$4b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "prodigal", "rle": "4bo$3bobo$2bobo$2bo$obo$2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "broken snake", "rle": "b2o$2bo$bo$b2o$2bo$o$2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "trans-hook and r-bee", "rle": "2o$obob2o$2bobobo$b2obobo$5bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "eater head siamese eater tail", "rle": "2o3b2o$bo4bo$bob3o$2b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "block on cover", "rle": "2ob2o$bob2o$bo$2b3o$4bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "cis-boat on dock", "rle": "2o$obob2o$2bobobo$2bo2bo$obo$2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "cis-block on long hook", "rle": "2o$obob2o$2bob2o$2bo$b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "very long snake", "rle": "2o$obo$3bobo$4b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "boat with long tail", "rle": "ob2o$2o2bo$3bobo$4b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "long shillelagh", "rle": "2o2b2o$obo2bo$3b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "beehive at loaf", "rle": "4bo$3bobo$3bobo$b2obo$o2bo$obo$bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "trans-r-bee and r-loaf", "rle": "b2o$o2bob2o$bobobobo$2b2obobo$6bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "long integral", "rle": "2o$o2b2o$b2o2bo$4b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "tub with long tail", "rle": "bo$obo$bo2b2o$2b2obo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "cis-hook and r-bee", "rle": "2o3bo$obobobo$2bobobo$b2ob2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "hook with tail", "rle": "o$3o$3bo$2bo$2b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "loaf siamese loaf", "rle": "b2o$o2bo$obobo$bo2bo$2b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "long canoe", "rle": "4b2o$5bo$4bo$3bo$obo$2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "eleven loop", "rle": "2ob2o$bobo$bo2bo$2bobo$3bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "ortho-loaf on table", "rle": "2bo$bobob2o$o2bobo$b2o2bo$5b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "cis-loaf with tail", "rle": "2o$bo2bo$bobobo$2bo2bo$3b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "symmetric scorpion", "rle": "b2ob2o$obobobo$o5bo$b5o$3bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "claw with tail", "rle": "2o$bo$bob2o$2bo2bo$4b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "bee hat", "rle": "2o2bo$o2bobo$b3obo$4bo$b3o$bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "up dove on dove", "rle": "bo5bo$obo3bobo$o2bobo2bo$bobobobo$2b2ob2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "trans-rotated r-bee", "rle": "5bo$4bobo$4bobo$b2ob2o$obo$obo$bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "up wing on wing", "rle": "b2o3b2o$o2bobo2bo$bobobobo$2b2ob2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "r-bee and snake", "rle": "bo$obob2o$obobo$b2o2bo$4b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "boat tie eater tail", "rle": "bo$obo2b2o$b2o3bo$3b3o$3bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "snorkel loop", "rle": "4b2o$2obobo$bobo$bo2bo$2b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "beehive on table", "rle": "bo$obob2o$obobo$bo2bo$4b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "cis-boat on table", "rle": "b2ob2o$obobo$bo2bo$4b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "trans-barge with tail", "rle": "4bo$3bobo$2bobo$3bo$3o$o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "trans-boat on dock", "rle": "2o2b2o$o4bo$b4o2$b2o$obo$bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "beehive on cap", "rle": "bo$obob2o$obobobo$bo2bobo$4b2o!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "beehive at beehive", "rle": "3b2o$2bo2bo$bob2o$obo$obo$bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "long boat tie ship", "rle": "5b2o$4bobo$4b2o$2b2o$bobo$obo$bo!", "category": "still", "period": 1, "dx": 0, "dy": 0},
-    {"name": "bipole", "rle": "2o$obo2$2bobo$3b2o!", "category": "oscillator", "period": 2, "dx": 0, "dy": 0},
-    {"name": "quadpole", "rle": "5b2o$6bo$3bobo2$bobo$o$2o!", "category": "oscillator", "period": 2, "dx": 0, "dy": 0},
-    {"name": "great on-off", "rle": "4b2o$3bo2bo$4bobo$bo2bob2o$ob2o$o$b3o$3bo!", "category": "oscillator", "period": 2, "dx": 0, "dy": 0},
-    {"name": "figure eight", "rle": "4b2o$2bob2o$bo$4bo$2obo$2o!", "category": "oscillator", "period": 8, "dx": 0, "dy": 0},
-    {"name": "mold", "rle": "3o$3obo$bobobo$2bo2bo$3b2o!", "category": "oscillator", "period": 4, "dx": 0, "dy": 0},
-    {"name": "jam", "rle": "b2o$o2bo$obobo$bob3o$3bo$3b2o$3b2o!", "category": "oscillator", "period": 3, "dx": 0, "dy": 0},
-    {"name": "octagon 2", "rle": "bo2bo$ob2obo$bo2bo$bo2bo$ob2obo$bo2bo!", "category": "oscillator", "period": 5, "dx": 0, "dy": 0},
-    {"name": "unix", "rle": "2b2o$2b2o2b2o$2obo2b2o$3o3$b2o$b2o!", "category": "oscillator", "period": 6, "dx": 0, "dy": 0},
-    {"name": "tumbler", "rle": "3ob3o$o5bo$2bobo$b2ob2o$o5bo!", "category": "oscillator", "period": 14, "dx": 0, "dy": 0},
-    {"name": "bi-block", "rle": "2ob2o$2ob2o!", "category": "still", "period": 1, "dx": 0, "dy": 0}
+    {
+      "name": "block",
+      "rle": "2o$2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "blinker",
+      "rle": "o$o$o!",
+      "category": "oscillator",
+      "period": 2,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "beehive",
+      "rle": "bo$obo$obo$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "glider",
+      "rle": "3o$2bo$bo!",
+      "category": "ship",
+      "period": 4,
+      "dx": 1,
+      "dy": -1
+    },
+    {
+      "name": "loaf",
+      "rle": "b2o$o2bo$bobo$2bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "boat",
+      "rle": "b2o$obo$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "ship",
+      "rle": "2o$obo$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "tub",
+      "rle": "bo$obo$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "pond",
+      "rle": "b2o$o2bo$o2bo$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "long boat",
+      "rle": "bo$obo$bobo$2b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "toad",
+      "rle": "o$2o$2o$bo!",
+      "category": "oscillator",
+      "period": 2,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "ship-tie",
+      "rle": "4b2o$3bobo$3b2o$b2o$obo$2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "beacon",
+      "rle": "2o$o$3bo$2b2o!",
+      "category": "oscillator",
+      "period": 2,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "barge",
+      "rle": "bo$obo$bobo$2bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "bi-loaf",
+      "rle": "4b2o$3bo2bo$3bobo$b2obo$o2bo$obo$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "mango",
+      "rle": "bo$obo$o2bo$bobo$2bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "eater 1",
+      "rle": "2o$bo$bobo$2b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "lwss",
+      "rle": "b2o$3o$2obo$b3o$2bo!",
+      "category": "ship",
+      "period": 4,
+      "dx": 0,
+      "dy": 2
+    },
+    {
+      "name": "long barge",
+      "rle": "bo$obo$bobo$2bobo$3bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "aircraft carrier",
+      "rle": "2o$o$2bo$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "pulsar",
+      "rle": "2b2o5b2o$3b2o3b2o$o2bobobobo2bo$3ob2ob2ob3o$bobobobobobo$2b3o3b3o2$2b3o3b3o$bobobobobobo$3ob2ob2ob3o$o2bobobobo2bo$3b2o3b2o$2b2o5b2o!",
+      "category": "oscillator",
+      "period": 3,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "paperclip",
+      "rle": "b2o$ob3o$o4bo$b3obo$3b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "mwss",
+      "rle": "b2o$2ob3o$b5o$2b3o!",
+      "category": "ship",
+      "period": 4,
+      "dx": -2,
+      "dy": 0
+    },
+    {
+      "name": "long ship",
+      "rle": "2o$obo$bobo$2b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "integral sign",
+      "rle": "2o$obo$2bo$2bobo$3b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "shillelagh",
+      "rle": "2o$obo$2bo$bo$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "boat-tie",
+      "rle": "4bo$3bobo$3b2o$b2o$obo$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "snake",
+      "rle": "2o$o$bo$2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "big s",
+      "rle": "3b2o$3bobo$5bo$b4o$o$obo$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "bi-pond",
+      "rle": "4b2o$3bo2bo$3bo2bo$b2ob2o$o2bo$o2bo$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "boat with tail",
+      "rle": "2o$bo$bobo$2bobo$3b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "boat tie ship",
+      "rle": "4bo$3bobo$3b2o$b2o$obo$2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "hat",
+      "rle": "3bo$b3o$o$b3o$3bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "very long ship",
+      "rle": "2o$obo$bobo$2bobo$3b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "hwss",
+      "rle": "b2o$2ob4o$b6o$2b4o!",
+      "category": "ship",
+      "period": 4,
+      "dx": -2,
+      "dy": 0
+    },
+    {
+      "name": "very long boat",
+      "rle": "bo$obo$bobo$2bobo$3b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "tub with tail",
+      "rle": "2o$bo$bobo$2bobo$3bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "table and table",
+      "rle": "o2bo$4o2$4o$o2bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "dead spark coil",
+      "rle": "2o3b2o$obobobo$2bobo$obobobo$2o3b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "canoe",
+      "rle": "2o$obo$3bo$4bo$3b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "beehive on dock",
+      "rle": "2o3bo$obobobo$2bobobo$2bo2bo$obo$2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "cis-mirrored r-bee",
+      "rle": "b2ob2o$obobobo$obobobo$bo3bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "moose antlers",
+      "rle": "2o5b2o$o7bo$b3ob3o$3bobo$4bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "block on table",
+      "rle": "o2bo$4o2$2b2o$2b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "block on dock",
+      "rle": "2o$obob2o$2bob2o$2bo$obo$2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "scorpion",
+      "rle": "bo$obob2o$obobobo$b2o3bo$3b3o$3bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "beehive with tail",
+      "rle": "2o$bo$bob2o$2bo2bo$3b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "twin hat",
+      "rle": "4bo$2obobob2o$bobobobo$bobobobo$2bo3bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "loop",
+      "rle": "bobo$ob2o$o$b3o$3bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "long snake",
+      "rle": "2o$o$bo$2bo$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "fourteener",
+      "rle": "b2o$obo2b2o$o5bo$b5o$3bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "pentadecathlon",
+      "rle": "bo$bo$obo$bo$bo$bo$bo$obo$bo$bo!",
+      "category": "oscillator",
+      "period": 15,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "bookends",
+      "rle": "2o3b2o$obobobo$2bobo$b2ob2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "cis-boat with tail",
+      "rle": "2o$bo$bob2o$2bobo$3bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "cis-rotated hook",
+      "rle": "4b2o$2o2bo$obobobo$2bo2b2o$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "elevener",
+      "rle": "4b2o$5bo$2b3o$2bo$obo$2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "mirrored dock",
+      "rle": "2o2b2o$o4bo$b4o2$b4o$o4bo$2o2b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "block on cap",
+      "rle": "2ob2o$2obobo$3bobo$3b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "trans-loaf with tail",
+      "rle": "3b2o$2bo2bo$2bobo$3bo$3o$o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "cis-shillelagh",
+      "rle": "2o$o$bo2b2o$2bo2bo$3b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "trans-mirrored r-bee",
+      "rle": "bo$obob2o$obobobo$b2obobo$5bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "clock",
+      "rle": "2bo$2o$2b2o$bo!",
+      "category": "oscillator",
+      "period": 2,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "trans-block on long hook",
+      "rle": "2ob2o$2obo$3bo$3bobo$4b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "prodigal",
+      "rle": "4bo$3bobo$2bobo$2bo$obo$2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "broken snake",
+      "rle": "b2o$2bo$bo$b2o$2bo$o$2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "trans-hook and r-bee",
+      "rle": "2o$obob2o$2bobobo$b2obobo$5bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "eater head siamese eater tail",
+      "rle": "2o3b2o$bo4bo$bob3o$2b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "block on cover",
+      "rle": "2ob2o$bob2o$bo$2b3o$4bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "cis-boat on dock",
+      "rle": "2o$obob2o$2bobobo$2bo2bo$obo$2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "cis-block on long hook",
+      "rle": "2o$obob2o$2bob2o$2bo$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "very long snake",
+      "rle": "2o$obo$3bobo$4b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "boat with long tail",
+      "rle": "ob2o$2o2bo$3bobo$4b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "long shillelagh",
+      "rle": "2o2b2o$obo2bo$3b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "beehive at loaf",
+      "rle": "4bo$3bobo$3bobo$b2obo$o2bo$obo$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "trans-r-bee and r-loaf",
+      "rle": "b2o$o2bob2o$bobobobo$2b2obobo$6bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "long integral",
+      "rle": "2o$o2b2o$b2o2bo$4b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "tub with long tail",
+      "rle": "bo$obo$bo2b2o$2b2obo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "cis-hook and r-bee",
+      "rle": "2o3bo$obobobo$2bobobo$b2ob2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "hook with tail",
+      "rle": "o$3o$3bo$2bo$2b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "loaf siamese loaf",
+      "rle": "b2o$o2bo$obobo$bo2bo$2b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "long canoe",
+      "rle": "4b2o$5bo$4bo$3bo$obo$2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "eleven loop",
+      "rle": "2ob2o$bobo$bo2bo$2bobo$3bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "ortho-loaf on table",
+      "rle": "2bo$bobob2o$o2bobo$b2o2bo$5b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "cis-loaf with tail",
+      "rle": "2o$bo2bo$bobobo$2bo2bo$3b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "symmetric scorpion",
+      "rle": "b2ob2o$obobobo$o5bo$b5o$3bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "claw with tail",
+      "rle": "2o$bo$bob2o$2bo2bo$4b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "bee hat",
+      "rle": "2o2bo$o2bobo$b3obo$4bo$b3o$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "up dove on dove",
+      "rle": "bo5bo$obo3bobo$o2bobo2bo$bobobobo$2b2ob2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "trans-rotated r-bee",
+      "rle": "5bo$4bobo$4bobo$b2ob2o$obo$obo$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "up wing on wing",
+      "rle": "b2o3b2o$o2bobo2bo$bobobobo$2b2ob2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "r-bee and snake",
+      "rle": "bo$obob2o$obobo$b2o2bo$4b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "boat tie eater tail",
+      "rle": "bo$obo2b2o$b2o3bo$3b3o$3bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "snorkel loop",
+      "rle": "4b2o$2obobo$bobo$bo2bo$2b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "beehive on table",
+      "rle": "bo$obob2o$obobo$bo2bo$4b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "cis-boat on table",
+      "rle": "b2ob2o$obobo$bo2bo$4b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "trans-barge with tail",
+      "rle": "4bo$3bobo$2bobo$3bo$3o$o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "trans-boat on dock",
+      "rle": "2o2b2o$o4bo$b4o2$b2o$obo$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "beehive on cap",
+      "rle": "bo$obob2o$obobobo$bo2bobo$4b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "beehive at beehive",
+      "rle": "3b2o$2bo2bo$bob2o$obo$obo$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "long boat tie ship",
+      "rle": "5b2o$4bobo$4b2o$2b2o$bobo$obo$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "bipole",
+      "rle": "2o$obo2$2bobo$3b2o!",
+      "category": "oscillator",
+      "period": 2,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "quadpole",
+      "rle": "5b2o$6bo$3bobo2$bobo$o$2o!",
+      "category": "oscillator",
+      "period": 2,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "great on-off",
+      "rle": "4b2o$3bo2bo$4bobo$bo2bob2o$ob2o$o$b3o$3bo!",
+      "category": "oscillator",
+      "period": 2,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "figure eight",
+      "rle": "4b2o$2bob2o$bo$4bo$2obo$2o!",
+      "category": "oscillator",
+      "period": 8,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "mold",
+      "rle": "3o$3obo$bobobo$2bo2bo$3b2o!",
+      "category": "oscillator",
+      "period": 4,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "jam",
+      "rle": "b2o$o2bo$obobo$bob3o$3bo$3b2o$3b2o!",
+      "category": "oscillator",
+      "period": 3,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "octagon 2",
+      "rle": "bo2bo$ob2obo$bo2bo$bo2bo$ob2obo$bo2bo!",
+      "category": "oscillator",
+      "period": 5,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "unix",
+      "rle": "2b2o$2b2o2b2o$2obo2b2o$3o3$b2o$b2o!",
+      "category": "oscillator",
+      "period": 6,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "tumbler",
+      "rle": "3ob3o$o5bo$2bobo$b2ob2o$o5bo!",
+      "category": "oscillator",
+      "period": 14,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "bi-block",
+      "rle": "2ob2o$2ob2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "boat-block",
+      "rle": "2o$2o2$2o$obo$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "house siamese shillelagh",
+      "rle": "2o$obo$2bo$ob2o$2o2bo$3b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "beehive-beehive",
+      "rle": "bo3bo$obobobo$obobobo$bo3bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "beehive-block",
+      "rle": "bo$obob2o$obob2o$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "pond-boat",
+      "rle": "b2o$o2bo$o2bo$b2o2$b2o$obo$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "loaf-block",
+      "rle": "bo$obo$o2bo$b2o2$b2o$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "boat-boat-sim",
+      "rle": "bo$obo$2o2$2o$obo$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "loaf-loaf-sim",
+      "rle": "bo$obo$o2bo$b2o2$b2o$o2bo$obo$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "beacon-block",
+      "rle": "2o$2o2$2o$o$3bo$2b2o!",
+      "category": "oscillator",
+      "period": 2,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "ship-ship-sim",
+      "rle": "2o$obo$b2o2$b2o$obo$2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "pond-block",
+      "rle": "b2o$o2bo$o2bo$b2o2$b2o$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "loaf-beehive",
+      "rle": "bo$obo$o2bo$b2o2$b2o$o2bo$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "pond-pond",
+      "rle": "b2o$o2bo$o2bo$b2o2$b2o$o2bo$o2bo$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "boat-boat-vs",
+      "rle": "bo$obo$b2o2$b2o$bobo$2bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "ship-boat-vs",
+      "rle": "2o$obo$b2o2$b2o$bobo$2bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "block-pond-block",
+      "rle": "4b2o$2obo2bob2o$2obo2bob2o$4b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "beacon-beacon-sim",
+      "rle": "2o$o$3bo$2b2o2$2b2o$3bo$o$2o!",
+      "category": "oscillator",
+      "period": 2,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "ship-block",
+      "rle": "2o$2o2$2o$obo$b2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "boat-beehive",
+      "rle": "bo3bo$obobobo$obob2o$bo!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    },
+    {
+      "name": "quad-block",
+      "rle": "2ob2o$2ob2o2$2ob2o$2ob2o!",
+      "category": "still",
+      "period": 1,
+      "dx": 0,
+      "dy": 0
+    }
   ]
 }

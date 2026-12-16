@@ -331,8 +331,10 @@ Patterns cannot be picked on the canvas until the simulation finishes.
 ## 10. Headless mode
 
 **Command line (call on exact flags):** template and its parameters, symmetry,
-number of soups, thread count, base seed, output directory. Prints a summary
-table at the end.
+number of soups, thread count, base seed, output directory. Names come from the
+one catalogue file, `assets/catalogue.json`, shared with the GUI; a missing
+file is an error and nothing is created. There is no option to choose another. At the end it prints this run's summary
+table, then the total table of every run with the same parameters.
 
 **Running**
 
@@ -356,7 +358,8 @@ table at the end.
 **Statistics file**
 
 - One JSON file per kind of soup (template + parameters + symmetry),
-  accumulating across runs.
+  accumulating across runs. Each run's own counts are printed separately from
+  that file's total.
 - Contains: soups run, soups settled, soups unsettled, total starting live
   cells of the settled soups, and per pattern the total number of
   occurrences. Patterns are stored by canonical shape, so naming an unknown

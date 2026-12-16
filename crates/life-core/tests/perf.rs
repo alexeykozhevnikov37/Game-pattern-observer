@@ -55,7 +55,7 @@ fn soup(m: u32, n: u32, seed: u64) -> Vec<Cell> {
 fn tiny_soups_throughput() {
     const SOUPS: u64 = 20_000;
     let soups: Vec<Vec<Cell>> = (0..SOUPS).map(|seed| soup(16, 16, seed)).collect();
-    let mut index = PatternIndex::new(&Catalogue::builtin());
+    let mut index = PatternIndex::new(&Catalogue::etalon());
     let start = Instant::now();
     for cells in &soups {
         index = run_fast(cells, index).1;
@@ -77,7 +77,7 @@ fn huge_soup_fast() {
     let start = Instant::now();
     let (r, _) = run_fast_checks_only(
         &cells,
-        PatternIndex::new(&Catalogue::builtin()),
+        PatternIndex::new(&Catalogue::etalon()),
         GENERATIONS,
     );
     let elapsed = start.elapsed();
@@ -105,7 +105,7 @@ fn huge_soup_live_overhead() {
     let start = Instant::now();
     let mut sim = Simulation::new(
         &cells,
-        PatternIndex::new(&Catalogue::builtin()),
+        PatternIndex::new(&Catalogue::etalon()),
         EVICT_DELAY,
     );
     while sim.universe.generation() < GENERATIONS {
@@ -144,7 +144,7 @@ fn settled_strip_step_time() {
     for _ in 0..3 {
         let mut sim = Simulation::new(
             &cells,
-            PatternIndex::new(&Catalogue::builtin()),
+            PatternIndex::new(&Catalogue::etalon()),
             EVICT_DELAY,
         );
         let (mut chaotic, mut calm) = (Duration::ZERO, Duration::ZERO);

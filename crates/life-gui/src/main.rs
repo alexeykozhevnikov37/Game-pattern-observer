@@ -25,7 +25,7 @@ fn main() -> eframe::Result {
         "Game of Life Observer",
         options,
         Box::new(|cc| {
-            let catalogue = Catalogue::load_or_init(&Catalogue::default_path());
+            let catalogue = Catalogue::load(&Catalogue::default_path());
             Ok(Box::new(App::new(cc, catalogue)))
         }),
     );

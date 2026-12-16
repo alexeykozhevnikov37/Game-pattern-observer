@@ -25,8 +25,6 @@ fn run(dir: &Path, args: &str) -> Output {
         .args(args.split_whitespace())
         .arg("--out")
         .arg(dir)
-        .arg("--catalogue")
-        .arg(dir.join("catalogue.json"))
         .output()
         .expect("the binary runs")
 }
@@ -97,6 +95,7 @@ fn runs_and_writes_stats() {
         .lines()
         .skip_while(|l| !l.starts_with("name"))
         .skip(1)
+        .take_while(|l| !l.is_empty())
         .map(|l| {
             let mut fields = l.split_whitespace().rev().skip(1);
             fields.next().and_then(|n| n.parse().ok()).expect("a count")
@@ -120,11 +119,13 @@ fn thread_count_does_not_change_totals() {
 #[test]
 fn second_run_accumulates() {
     let dir = scratch();
-    for _ in 0..2 {
-        let stdout = succeed(dir.path(), &format!("{RECT} --soups 200 --seed 1"));
-        // The summary is of this run alone.
-        assert!(stdout.contains("soups run: 200,"), "{stdout}");
-    }
+    succeed(dir.path(), &format!("{RECT} --soups 200 --seed 1"));
+    let stdout = succeed(dir.path(), &format!("{RECT} --soups 200 --seed 1"));
+    // This run first, then the total of every run with these parameters.
+    let this_run = stdout.find("soups run: 200,").expect("this run");
+    let total = stdout.find("\ntotal").expect("a total section");
+    let all = stdout.rfind("soups run: 400,").expect("the total");
+    assert!(this_run < total && total < all, "{stdout}");
     assert_eq!(stats(dir.path(), &rect_kind(16, 16, 0.5)).soups_run, 400);
 }
 
@@ -155,6 +156,10 @@ fn rejects_bad_arguments() {
             "m and n must be equal",
         ),
         ("--template circle --m 5", "--m is not used"),
+        (
+            "--template rect --m 16 --n 16 --p 0.5 --catalogue x.json",
+            "--catalogue",
+        ),
         ("--template circle --r 5", "missing --p"),
         ("--template rect --m 16 --n 16", "missing --p"),
         ("--template lines --m 16 --n 16", "missing --count"),
@@ -184,14 +189,13 @@ fn rejects_bad_arguments() {
 
 #[test]
 fn bad_files_are_refused_and_nothing_is_written() {
-    for bad in ["catalogue.json", RECT_STATS] {
-        let dir = scratch();
-        fs::write(dir.path().join(bad), "{").expect("written");
-        let stderr = fail(dir.path(), &format!("{RECT} --soups 5"));
-        assert!(stderr.contains(bad), "{stderr}");
-        assert_eq!(files(dir.path()), [bad]);
-        assert_eq!(fs::read_to_string(dir.path().join(bad)).expect("read"), "{");
-    }
+    let bad = RECT_STATS;
+    let dir = scratch();
+    fs::write(dir.path().join(bad), "{").expect("written");
+    let stderr = fail(dir.path(), &format!("{RECT} --soups 5"));
+    assert!(stderr.contains(bad), "{stderr}");
+    assert_eq!(files(dir.path()), [bad]);
+    assert_eq!(fs::read_to_string(dir.path().join(bad)).expect("read"), "{");
     // An output directory that is a file.
     let dir = scratch();
     let out = dir.path().join("taken");
@@ -200,8 +204,6 @@ fn bad_files_are_refused_and_nothing_is_written() {
         .args(RECT.split_whitespace())
         .args(["--soups", "5", "--out"])
         .arg(&out)
-        .arg("--catalogue")
-        .arg(dir.path().join("catalogue.json"))
         .output()
         .expect("the binary runs");
     assert_eq!(output.status.code(), Some(2));
@@ -242,7 +244,8 @@ fn unsettled_soup_is_saved() {
         "{stdout}"
     );
     // No statistics under a limit that is not the real one.
-    assert_eq!(files(dir.path()), ["catalogue.json", "unsettled"]);
+    assert!(!stdout.contains("total"), "{stdout}");
+    assert_eq!(files(dir.path()), ["unsettled"]);
     let mut expected = Vec::new();
     for index in 0..3 {
         let spec = SoupSpec {

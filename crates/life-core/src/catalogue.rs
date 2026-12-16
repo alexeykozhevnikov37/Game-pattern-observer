@@ -13,7 +13,7 @@ use crate::rle;
 use crate::shape::bbox;
 
 /// The starting catalogue.
-const BUILTIN: &str = include_str!("../../../assets/catalogue.json");
+const ETALON: &str = include_str!("../../../assets/catalogue_etalon.json");
 
 /// Version of the file schema.
 const VERSION: u32 = 1;
@@ -59,30 +59,23 @@ pub struct Catalogue {
 }
 
 impl Catalogue {
-    /// The starting catalogue, which is not saved anywhere.
-    pub fn builtin() -> Catalogue {
-        Catalogue::parse(BUILTIN.as_bytes()).expect("the embedded catalogue is valid")
+    /// The reference catalogue that the tests use; not the working one and not saved anywhere.
+    pub fn etalon() -> Catalogue {
+        Catalogue::parse(ETALON.as_bytes()).expect("the embedded catalogue is valid")
     }
 
-    /// The catalogue of the file, which is first written from the builtin one
-    /// if missing. A file that cannot be understood is left as it is.
-    pub fn load_or_init(path: &Path) -> Result<Catalogue, CatalogueError> {
-        let (mut catalogue, missing) = match fs::read(path) {
-            Ok(bytes) => (Catalogue::parse(&bytes)?, false),
-            Err(e) if e.kind() == ErrorKind::NotFound => (Catalogue::builtin(), true),
-            Err(e) => return Err(CatalogueError::Io(e)),
-        };
+    /// The catalogue of the file. A missing or unreadable file is an error and
+    /// nothing is created.
+    pub fn load(path: &Path) -> Result<Catalogue, CatalogueError> {
+        let bytes = fs::read(path).map_err(CatalogueError::Io)?;
+        let mut catalogue = Catalogue::parse(&bytes)?;
         catalogue.path = Some(path.to_path_buf());
-        if missing {
-            catalogue.save()?;
-        }
         Ok(catalogue)
     }
 
-    /// `catalogue.json` beside the executable.
     pub fn default_path() -> PathBuf {
-        let exe = std::env::current_exe().unwrap_or_default();
-        exe.parent().unwrap_or(Path::new("")).join("catalogue.json")
+        // The one catalogue: `assets/catalogue.json` in the workspace.
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/catalogue.json")
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -96,6 +89,15 @@ impl Catalogue {
 
     pub fn name_of(&self, key: &PatternKey) -> Option<&str> {
         self.index.get(key).map(|&i| self.entries[i].name.as_str())
+    }
+
+    /// No names at all, for when the working file cannot be read.
+    pub fn empty() -> Catalogue {
+        Catalogue {
+            entries: Vec::new(),
+            index: FxHashMap::default(),
+            path: None,
+        }
     }
 
     /// Names a new shape and saves the file, if there is one. The file is read
@@ -263,10 +265,12 @@ mod tests {
         }
     }
 
-    /// A directory and the catalogue path in it, with no file yet.
+    /// A directory with the working file in it, as a copy of the seed.
     fn scratch() -> (TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = dir.path().join("catalogue.json");
+        let seed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/catalogue_etalon.json");
+        fs::copy(seed, &path).expect("seeded");
         (dir, path)
     }
 
@@ -275,15 +279,13 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_is_created() {
-        let (dir, path) = scratch();
-        let made = Catalogue::load_or_init(&path).expect("created");
-        assert!(path.exists());
-        let builtin = json(Catalogue::builtin().entries());
-        assert_eq!(json(made.entries()), builtin);
-        let read = Catalogue::load_or_init(&path).expect("readable");
-        assert_eq!(json(read.entries()), builtin);
-        assert_eq!(fs::read_dir(dir.path()).expect("listed").count(), 1);
+    fn missing_file_is_refused_and_not_created() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("catalogue.json");
+        let result = Catalogue::load(&path);
+        assert!(matches!(result, Err(CatalogueError::Io(ref e)) if e.kind() == ErrorKind::NotFound));
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(dir.path()).expect("listed").count(), 0);
     }
 
     #[test]
@@ -295,7 +297,7 @@ mod tests {
             r#"{"patterns": []}"#,
         ] {
             fs::write(&path, text).expect("written");
-            let result = Catalogue::load_or_init(&path);
+            let result = Catalogue::load(&path);
             assert!(matches!(result, Err(CatalogueError::Corrupt(_))), "{text}");
             assert_eq!(fs::read(&path).expect("read"), text.as_bytes());
         }
@@ -311,7 +313,7 @@ mod tests {
                 "category": "still", "period": 1, "dx": 0, "dy": 0}}]}}"#
             );
             fs::write(&path, &text).expect("written");
-            let result = Catalogue::load_or_init(&path);
+            let result = Catalogue::load(&path);
             assert!(matches!(result, Err(CatalogueError::Corrupt(_))), "{body}");
             assert_eq!(fs::read_to_string(&path).expect("read"), text);
         }
@@ -320,13 +322,13 @@ mod tests {
     #[test]
     fn add_persists() {
         let (_dir, path) = scratch();
-        let mut catalogue = Catalogue::load_or_init(&path).expect("created");
+        let mut catalogue = Catalogue::load(&path).expect("created");
         // A moving pattern shows that the movement stored is that of the RLE.
         let moving = periodic(&shape("bo$2bo$3o2$10bo$11bo$9b3o!"));
         let still = periodic(&shape(TWO_BLOCKS));
         catalogue.add("  my thing ", &still).expect("added");
         catalogue.add("my fleet", &moving).expect("added");
-        let read = Catalogue::load_or_init(&path).expect("readable");
+        let read = Catalogue::load(&path).expect("readable");
         assert_eq!(read.name_of(&still.key), Some("my thing"));
         assert_eq!(read.name_of(&moving.key), Some("my fleet"));
         assert_eq!(display_name(&read, &still), "my thing");
@@ -340,7 +342,7 @@ mod tests {
 
     #[test]
     fn add_rejects() {
-        let mut catalogue = Catalogue::builtin();
+        let mut catalogue = Catalogue::etalon();
         let count = catalogue.entries().len();
         let new = periodic(&shape(TWO_BLOCKS));
         for name in ["", "   "] {
@@ -366,7 +368,7 @@ mod tests {
     #[test]
     fn add_that_cannot_be_saved_changes_nothing() {
         let (dir, path) = scratch();
-        let mut catalogue = Catalogue::load_or_init(&path).expect("created");
+        let mut catalogue = Catalogue::load(&path).expect("created");
         drop(dir);
         let new = periodic(&shape(TWO_BLOCKS));
         assert!(matches!(
@@ -380,8 +382,8 @@ mod tests {
     #[test]
     fn add_keeps_names_added_elsewhere() {
         let (_dir, path) = scratch();
-        let mut first = Catalogue::load_or_init(&path).expect("created");
-        let mut second = Catalogue::load_or_init(&path).expect("readable");
+        let mut first = Catalogue::load(&path).expect("created");
+        let mut second = Catalogue::load(&path).expect("readable");
         let two_blocks = periodic(&shape(TWO_BLOCKS));
         let fleet = periodic(&shape("bo$2bo$3o2$10bo$11bo$9b3o!"));
         first.add("my thing", &two_blocks).expect("added");
@@ -396,7 +398,7 @@ mod tests {
         ));
         second.add("my fleet", &fleet).expect("added");
         assert_eq!(second.name_of(&two_blocks.key), Some("my thing"));
-        let read = Catalogue::load_or_init(&path).expect("readable");
+        let read = Catalogue::load(&path).expect("readable");
         assert_eq!(read.name_of(&two_blocks.key), Some("my thing"));
         assert_eq!(read.name_of(&fleet.key), Some("my fleet"));
     }
@@ -404,7 +406,7 @@ mod tests {
     #[test]
     fn add_refuses_a_file_that_no_longer_parses() {
         let (_dir, path) = scratch();
-        let mut catalogue = Catalogue::load_or_init(&path).expect("created");
+        let mut catalogue = Catalogue::load(&path).expect("created");
         fs::write(&path, "{oops").expect("written");
         let new = periodic(&shape(TWO_BLOCKS));
         assert!(matches!(
@@ -417,7 +419,7 @@ mod tests {
 
     #[test]
     fn name_found_from_any_phase() {
-        let catalogue = Catalogue::builtin();
+        let catalogue = Catalogue::etalon();
         let beacon = periodic(&shape(BEACON));
         for phase in &beacon.phases {
             for turned in orientations(phase) {
@@ -435,5 +437,14 @@ mod tests {
         assert!(hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
         assert!(auto_label(&periodic(&shape(BLOCK))).starts_with("still-p1-4c-"));
         assert!(auto_label(&periodic(&shape("bo$2bo$3o!"))).starts_with("ship-p4-5c-"));
+    }
+
+    #[test]
+    fn default_path_is_the_one_file_in_assets() {
+        let path = Catalogue::default_path();
+        assert_eq!(path.file_name().unwrap(), "catalogue.json");
+        let folder = path.parent().unwrap().canonicalize().unwrap();
+        assert_eq!(folder.file_name().unwrap(), "assets");
+        assert!(folder.parent().unwrap().join("Cargo.toml").is_file());
     }
 }

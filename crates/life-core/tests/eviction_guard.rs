@@ -23,7 +23,7 @@ fn compare(seeds: Range<u64>) {
         },
         symmetry: Symmetry::None,
     };
-    let mut index = PatternIndex::new(&Catalogue::builtin());
+    let mut index = PatternIndex::new(&Catalogue::etalon());
     let mut compared = 0;
     for seed in seeds {
         let cells = generate(&SoupSpec {

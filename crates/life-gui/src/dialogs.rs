@@ -220,7 +220,7 @@ const NAME_FIELD: f32 = PREVIEW - 60.0;
 
 /// Why the pattern window offers no naming.
 pub const NAMING_DISABLED: &str = "Names cannot be saved: the catalogue file could not be read, \
-                                   so the built-in catalogue is in use. Repair the file and \
+                                   so no names are loaded. Repair the file and \
                                    restart.";
 
 /// The window on one pattern of a run.
@@ -614,13 +614,13 @@ mod tests {
     fn saved_catalogue() -> (tempfile::TempDir, std::path::PathBuf, Catalogue) {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = dir.path().join("catalogue.json");
-        let cat = Catalogue::load_or_init(&path).expect("created");
+        let cat = Catalogue::load(&path).expect("created");
         (dir, path, cat)
     }
 
     #[test]
     fn can_name_only_unknown() {
-        let cat = Catalogue::builtin();
+        let cat = Catalogue::etalon();
         assert!(!dialog(BLOCK).can_name(&cat));
         assert!(dialog(GALAXY).can_name(&cat));
     }
@@ -651,7 +651,7 @@ mod tests {
         assert!(d.submit(&mut cat));
         assert_eq!(d.error, None);
         assert!(!d.can_name(&cat));
-        let reloaded = Catalogue::load_or_init(&path).expect("readable");
+        let reloaded = Catalogue::load(&path).expect("readable");
         assert_eq!(reloaded.name_of(&d.pattern.key), Some("my osc"));
     }
 

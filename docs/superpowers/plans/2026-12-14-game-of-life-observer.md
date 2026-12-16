@@ -39,7 +39,7 @@ Each is the builder's call and may be changed on review.
 11. **Editing-state cells** are drawn white (nothing is classified before Start).
 12. **Full screen** means borderless fullscreen; F11 toggles it.
 13. **Speeds:** 1, 2, 5, 10, 30, 60, 120, 500 steps/s, Instant. **Zoom:** ×1.25 per wheel notch. **Grid** drawn only when a cell is at least 6 px.
-14. **Catalogue file:** `catalogue.json` beside the executable; created from a copy embedded in `life-core` if missing.
+14. **Catalogue file:** the one `assets/catalogue.json` (`Catalogue::default_path()`, resolved from `CARGO_MANIFEST_DIR` at compile time), shared by the GUI and headless for every build profile. Nothing is created: a missing file is an error. There is no option to point elsewhere. The reference catalogue `assets/catalogue_etalon.json` is embedded in `life-core` for tests only (`Catalogue::etalon()`); no program reads it.
 15. **Scope:** the spec covers three subsystems. They share one library and one acceptance test (GUI/headless census equality), so this is one plan in three milestones; each milestone ends with working, tested software.
 
 ## Spec issue to resolve with the owner
@@ -49,7 +49,7 @@ Each is the builder's call and may be changed on review.
 ## Review Focus
 
 1. **Empty soup** (p = 0, count = 0, or everything erased before Start): stops at generation 0 as settled; headless prints 0 for per-cell figures instead of dividing by zero. → Tasks 8, 11.
-2. **Missing, corrupt or hand-edited `catalogue.json`:** missing is recreated; corrupt is reported and never overwritten, so the user's names are not lost. → Task 9.
+2. **Missing, corrupt or hand-edited `catalogue.json`:** missing and corrupt are both reported as errors; nothing is created or overwritten, so the user's names are not lost. → Task 9.
 3. **Load of an RLE that headless did not write** (no metadata, another rule, garbage): plain B3/S23 RLE opens as cells; anything else shows an error and leaves the current simulation untouched. → Tasks 2, 15.
 4. **Statistics file interrupted or damaged:** written to a temp file and renamed, so a killed run cannot destroy accumulated totals; a corrupt or limit-mismatched file is refused with a clear message and left as it is. → Task 11.
 5. **Out-of-range soup parameters** (p = 1.5, m = 0, diagonal symmetry with m ≠ n, m = 10⁹): rejected with a message by one shared validator, in the CLI and in the dialog. → Tasks 3, 11, 15.
@@ -65,7 +65,8 @@ Each is the builder's call and may be changed on review.
 
 ```
 Cargo.toml                         workspace
-assets/catalogue.json              starting catalogue (embedded by life-core)
+assets/catalogue.json              the one working catalogue (read and written by the programs)
+assets/catalogue_etalon.json       reference catalogue, embedded by life-core for tests only
 crates/life-core/src/
   lib.rs        Cell, Rect, constants, re-exports
   engine.rs     Universe: sparse 64×64 bit tiles
@@ -517,9 +518,10 @@ pub struct Entry { pub name: String, pub rle: String, pub category: Category, pu
 #[derive(Debug)] pub enum CatalogueError { Io(std::io::Error), Corrupt(String), EmptyName, DuplicateName(String), AlreadyNamed(String), NotPeriodic }
 pub struct Catalogue { /* entries, key → index, path */ }
 impl Catalogue {
-    pub fn builtin() -> Catalogue;                               // parsed from include_str!("../../../assets/catalogue.json"), no path
-    pub fn load_or_init(path: &Path) -> Result<Catalogue, CatalogueError>; // missing → write builtin there; unreadable JSON or an entry whose RLE fails → Corrupt, file untouched
-    pub fn default_path() -> PathBuf;                            // <directory of current_exe>/catalogue.json
+    pub fn etalon() -> Catalogue;                                // parsed from include_str!("../../../assets/catalogue_etalon.json"), tests only, no path
+    pub fn empty() -> Catalogue;                                 // no names, for a GUI whose catalogue file cannot be read
+    pub fn default_path() -> PathBuf;                            // <workspace root>/assets/catalogue.json (CARGO_MANIFEST_DIR), the only catalogue file
+    pub fn load(path: &Path) -> Result<Catalogue, CatalogueError>; // reads the file; missing → Io(NotFound), unreadable JSON or an entry whose RLE fails → Corrupt; nothing is created or overwritten
     pub fn entries(&self) -> &[Entry];
     pub fn name_of(&self, key: &PatternKey) -> Option<&str>;
     pub fn add(&mut self, name: &str, pattern: &Periodic) -> Result<(), CatalogueError>; // trims name; saves if a path is set
@@ -537,13 +539,13 @@ Building `assets/catalogue.json`: take the top ~100 objects of the Catagolue cen
 
 ```rust
 // tests/catalogue_entries.rs
-#[test] fn every_entry_verifies()   // for each builtin entry: grouping::groups(cells).len()==1 in some phase; solo → Periodic with the stored category, period and (dx,dy)
+#[test] fn every_entry_verifies()   // for each entry of the etalon catalogue: grouping::groups(cells).len()==1 in some phase; solo → Periodic with the stored category, period and (dx,dy)
 #[test] fn no_duplicate_names_or_shapes()
 #[test] fn required_names_present() // every name listed in spec §6 "Catalogue", spelled as there, lower case; "tub with tail", "boat with tail", "beehive with tail" for the tail trio
 #[test] fn known_facts()            // (name, key cell count, period): block 4 1; beehive 6 1; loaf 7 1; boat 5 1; tub 4 1; pond 8 1; ship 6 1; bi-block 8 1; blinker 3 2; toad 6 2; beacon 6 2; clock 6 2; pulsar 48 3; jam _ 3; mold _ 4; octagon 2 _ 5; unix _ 6; figure eight _ 8; tumbler _ 14; pentadecathlon _ 15; glider 5 4; lwss 9 4; mwss 11 4; hwss 13 4  ("_" = not asserted)
 #[test] fn at_least_ninety_entries()
 // catalogue.rs
-#[test] fn missing_file_is_created()   // load_or_init on a tempdir path → file exists, entries == builtin
+#[test] fn missing_file_is_refused_and_not_created()   // load on a tempdir path → Err(Io NotFound), no file created
 #[test] fn corrupt_file_is_refused_and_kept() // file "{not json": Err(Corrupt); bytes unchanged
 #[test] fn bad_entry_is_refused()      // valid JSON, one entry with rle "zz!" → Err(Corrupt)
 #[test] fn add_persists()              // add("my thing", p) → reload → name_of(key)==Some("my thing")
@@ -630,14 +632,14 @@ CLI (`life-headless`):
 --template <rect|circle|gradient|lines>  --m <u32> --n <u32> --r <u32> --p <f64> --count <u32>
 --symmetry <none|horizontal|diagonal|centre|two-axes>   (default none)
 --soups <u64>   --threads <usize> (default: available_parallelism)   --seed <u64> (default: random, printed)
---out <dir> (default ".")   --catalogue <path> (default Catalogue::default_path())
+--out <dir> (default ".")   (no catalogue option: names always come from Catalogue::default_path())
 ```
 
 Parameters a template does not use are rejected; missing ones are reported by name; `soup::validate` runs before anything else. Exit code 2 on any argument, catalogue or stats-file error, with the message on stderr and nothing written.
 
 Running: `std::thread::scope` with `--threads` workers pulling soup indices from an `AtomicU64`; soup i uses `derive_seed(base, i)`; each worker owns one `ShapeCache` and one `StatsFile::new`, whose counts it hands over about once a minute and at the end; the main thread merges them into `load_or_new` and saves about once a minute (checkpoints) and at the end, so a stopped run loses only its last soups. A checkpoint that cannot be saved is kept for the next; what is still unsaved at the end goes to the side file. A soup that panics is reported and not counted. Unsettled soups are written as they occur. The totals do not depend on the thread count.
 
-Summary printed to stdout: base seed, soups run / settled / unsettled, then a table sorted by occurrences descending: name (catalogue name or `unknown <label>`), category, period, occurrences, per-cell figure (`{:.3e}`).
+Summary printed to stdout: base seed, then this run's soups run / settled / unsettled and its table sorted by occurrences descending: name (catalogue name or `unknown <label>`), category, period, occurrences, per-cell figure (`{:.3e}`). Then, if statistics are kept, a blank line, `total of all runs with these parameters:` and the same counts and table for the stats file after this run's save (the totals of every run with the same soup kind).
 
 - [ ] **Step 1:** Tests.
 
@@ -815,7 +817,7 @@ pub fn show(ui: &mut egui::Ui, view: &mut View, texture: &mut Option<egui::Textu
 `allowed`: `NewSimulation`, `Load` in every state; `Start`, `Draw`, `Select`, `EditCells` only in Editing; `Pause` only in Running; `Resume` only in Paused; `PanRightDrag` in Running, Paused, Finished; `NamePattern`, `Animate` only in Finished.
 
 Behaviour:
-- Launch: `ViewportBuilder::default().with_fullscreen(true)`; F11 toggles. State Editing with an empty universe and the New simulation dialog open. A catalogue load error is shown in a modal with the file path; the app then runs with `Catalogue::builtin()` and naming disabled, and never writes the file.
+- Launch: `ViewportBuilder::default().with_fullscreen(true)`; F11 toggles. State Editing with an empty universe and the New simulation dialog open. A catalogue load error is shown in a modal with the file path; the app then runs with `Catalogue::empty()` (no names) and naming disabled, and never writes the file.
 - **New simulation** → dialog (`NewSimForm`); OK generates the soup into a fresh Editing universe and fits the view; an invalid form shows the message in the dialog and keeps it open. Any running worker is stopped and dropped first.
 - **Load** → `rfd::FileDialog` filtered to `*.rle`; `stats::read_soup`; success → Editing with those cells; failure → error modal, current simulation untouched.
 - **Start** → `Simulation::new(cells, ShapeCache::default(), EVICT_DELAY)` moved into `Worker::spawn`, `Cmd::Run`, state Running. **Pause / Resume** toggle. When a frame carries an outcome → `worker.stop()`, keep the returned `Simulation`, state Finished; the toolbar shows "Finished" or "Finished — step limit reached".
@@ -936,7 +938,7 @@ Behaviour, only when `allowed(state, NamePattern)`:
 - A click on a canvas cell inside exactly one object's boundary, or on a ranked-list row, opens the pattern window for that pattern; a click inside several boundaries opens a small chooser listing their names first.
 - The window shows the display name, category, period, displacement, and a preview. For oscillators and ships the preview loops through `phases` at 8 phases per second, drawn in a fixed frame (the union bounding box of all phases, so a ship visibly walks and then jumps back). Still lifes show one static frame.
 - For unknown patterns the window has a name field and a Save button; Save calls `submit`; on success the ranked list, hover names and window title show the new name at once (the catalogue is shared through `Arc<RwLock<_>>`). Messages: empty name → "Enter a name."; duplicate → "'<name>' is already used by another pattern."; write failure → the I/O error text.
-- Naming is disabled, with a tooltip saying why, when the app is running on the builtin catalogue after a load error.
+- Naming is disabled, with a tooltip saying why, when the app is running without the catalogue after a load error.
 
 - [ ] **Step 1:** Tests.
 

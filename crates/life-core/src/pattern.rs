@@ -371,7 +371,7 @@ mod tests {
 
         // Every catalogue pattern in all 8 orientations.
         let mut checked = 0;
-        for k in Catalogue::builtin().keys() {
+        for k in Catalogue::etalon().keys() {
             for cells in orientations(&from_key(k).phases[0]) {
                 let Verdict::Periodic(p) = solo(&normalize(&cells).0) else {
                     panic!("a catalogue pattern is periodic");

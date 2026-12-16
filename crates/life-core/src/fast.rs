@@ -193,7 +193,7 @@ mod tests {
     }
 
     fn tumbler() -> Vec<Cell> {
-        let catalogue = Catalogue::builtin();
+        let catalogue = Catalogue::etalon();
         let entry = catalogue
             .entries()
             .iter()
@@ -344,7 +344,7 @@ mod tests {
     #[test]
     fn a_check_finds_a_slow_unknown() {
         // Periods 15 and 4 in one area repeat together every 60 ticks.
-        let catalogue = Catalogue::builtin();
+        let catalogue = Catalogue::etalon();
         let body = |name: &str| {
             let entry = catalogue.entries().iter().find(|e| e.name == name);
             entry.expect("in the catalogue").rle.clone()

@@ -455,8 +455,8 @@ mod tests {
 
     fn spawn(cells: &[Cell]) -> Worker {
         Worker::spawn(
-            Simulation::new(cells, PatternIndex::new(&Catalogue::builtin()), EVICT_DELAY),
-            Arc::new(RwLock::new(Catalogue::builtin())),
+            Simulation::new(cells, PatternIndex::new(&Catalogue::etalon()), EVICT_DELAY),
+            Arc::new(RwLock::new(Catalogue::etalon())),
             Box::new(|| {}),
         )
     }
@@ -601,13 +601,13 @@ mod tests {
         // One step confirms the block.
         let mut sim = Simulation::new(
             &at(BLOCK, 0, 0),
-            PatternIndex::new(&Catalogue::builtin()),
+            PatternIndex::new(&Catalogue::etalon()),
             EVICT_DELAY,
         );
         sim.step();
         let worker = Worker::spawn(
             sim,
-            Arc::new(RwLock::new(Catalogue::builtin())),
+            Arc::new(RwLock::new(Catalogue::etalon())),
             Box::new(|| {}),
         );
         assert_eq!(frame_at(&worker, Some((0, 0))).hover, ["block"]);
@@ -702,12 +702,12 @@ mod tests {
         let key = PatternKey::from_rle(GLIDER).unwrap();
         let evicted = BTreeMap::from([(key.clone(), 2)]);
         let classifier = Classifier::with_evicted(
-            PatternIndex::new(&Catalogue::builtin()),
+            PatternIndex::new(&Catalogue::etalon()),
             EVICT_DELAY,
             evicted,
             10,
         );
-        let rows = rank(&classifier, &Catalogue::builtin());
+        let rows = rank(&classifier, &Catalogue::etalon());
         let expected = RankRow {
             key,
             name: "glider".to_string(),
@@ -747,10 +747,10 @@ mod tests {
         let worker = Worker::spawn(
             Simulation::new(
                 &at(BLOCK, 0, 0),
-                PatternIndex::new(&Catalogue::builtin()),
+                PatternIndex::new(&Catalogue::etalon()),
                 EVICT_DELAY,
             ),
-            Arc::new(RwLock::new(Catalogue::builtin())),
+            Arc::new(RwLock::new(Catalogue::etalon())),
             Box::new(|| panic!("boom")),
         );
         assert!(!worker.is_dead());

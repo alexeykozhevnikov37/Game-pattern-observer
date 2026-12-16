@@ -73,7 +73,7 @@ fn periodic(entry: &Entry) -> Arc<Periodic> {
 
 #[test]
 fn every_entry_verifies() {
-    for entry in Catalogue::builtin().entries() {
+    for entry in Catalogue::etalon().entries() {
         let p = periodic(entry);
         let name = &entry.name;
         assert!(
@@ -89,7 +89,7 @@ fn every_entry_verifies() {
 #[test]
 fn no_duplicate_names_or_shapes() {
     let (mut names, mut keys) = (HashSet::new(), HashSet::new());
-    for entry in Catalogue::builtin().entries() {
+    for entry in Catalogue::etalon().entries() {
         assert!(names.insert(entry.name.clone()), "{} twice", entry.name);
         assert!(
             keys.insert(periodic(entry).key.clone()),
@@ -103,7 +103,7 @@ fn no_duplicate_names_or_shapes() {
 
 #[test]
 fn required_names_present() {
-    let catalogue = Catalogue::builtin();
+    let catalogue = Catalogue::etalon();
     let names: HashSet<&str> = catalogue
         .entries()
         .iter()
@@ -144,7 +144,7 @@ fn known_facts() {
         ("mwss", Some(11), 4),
         ("hwss", Some(13), 4),
     ];
-    let catalogue = Catalogue::builtin();
+    let catalogue = Catalogue::etalon();
     for (name, cells, period) in facts {
         let entry = catalogue
             .entries()
@@ -161,5 +161,5 @@ fn known_facts() {
 
 #[test]
 fn at_least_ninety_entries() {
-    assert!(Catalogue::builtin().entries().len() >= 90);
+    assert!(Catalogue::etalon().entries().len() >= 90);
 }

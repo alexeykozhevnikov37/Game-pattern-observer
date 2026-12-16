@@ -73,9 +73,6 @@ struct Args {
     /// Directory for the statistics and the unsettled soups.
     #[arg(long, default_value = ".")]
     out: PathBuf,
-    /// Pattern names [default: catalogue.json beside the program].
-    #[arg(long)]
-    catalogue: Option<PathBuf>,
     /// Makes soups count as unsettled early; no statistics are kept then.
     #[arg(long, hide = true)]
     step_limit_for_test: Option<u64>,
@@ -196,11 +193,8 @@ fn run(args: &Args) -> Result<ExitCode, String> {
     if existed {
         check_writable(out, stats_path.as_deref())?;
     }
-    let catalogue_path = args
-        .catalogue
-        .clone()
-        .unwrap_or_else(Catalogue::default_path);
-    let catalogue = Catalogue::load_or_init(&catalogue_path).map_err(|e| {
+    let catalogue_path = Catalogue::default_path();
+    let catalogue = Catalogue::load(&catalogue_path).map_err(|e| {
         let why = match e {
             CatalogueError::Io(e) => e.to_string(),
             CatalogueError::Corrupt(why) => format!("the file is corrupt: {why}"),
@@ -233,9 +227,15 @@ fn run(args: &Args) -> Result<ExitCode, String> {
     let mut unsaved = Unsaved::new(stats_out, &job.kind);
     let totals = run_soups(&job, threads, &mut unsaved);
 
-    // Saved before printing.
     let saved = unsaved.finish();
-    print_summary(job.base_seed, &totals, &catalogue);
+    println!("base seed: {}", job.base_seed);
+    print_summary(&totals, &catalogue);
+    // Then the total of every run with these parameters, if it was saved.
+    if keep_stats && saved.is_ok() {
+        let all = load_stats(out, &job.kind)?;
+        println!("\ntotal of all runs with these parameters:");
+        print_summary(&all, &catalogue);
+    }
     saved?;
     Ok(
         if job.save_failed.into_inner() || job.soup_failed.into_inner() {
@@ -433,9 +433,8 @@ fn work(job: &Job, hand_over: &Sender<StatsFile>) {
     let _ = hand_over.send(stats);
 }
 
-/// Prints the counts of this run and its patterns, most frequent first.
-fn print_summary(base_seed: u64, totals: &StatsFile, catalogue: &Catalogue) {
-    println!("base seed: {base_seed}");
+/// Prints the counts of `totals` and its patterns, most frequent first.
+fn print_summary(totals: &StatsFile, catalogue: &Catalogue) {
     println!(
         "soups run: {}, settled: {}, unsettled: {}",
         totals.soups_run, totals.soups_settled, totals.soups_unsettled
@@ -539,7 +538,7 @@ mod tests {
             out,
             checkpoint_every: Duration::ZERO,
             run,
-            index: PatternIndex::new(&Catalogue::builtin()),
+            index: PatternIndex::new(&Catalogue::etalon()),
             next: AtomicU64::new(0),
             save_failed: AtomicBool::new(false),
             soup_failed: AtomicBool::new(false),

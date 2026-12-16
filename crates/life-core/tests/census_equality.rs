@@ -62,8 +62,8 @@ fn kinds() -> Vec<(SoupKind, u64)> {
 fn compare(divisor: u64) {
     let start = Instant::now();
     let (mut live_index, mut fast_index) = (
-        PatternIndex::new(&Catalogue::builtin()),
-        PatternIndex::new(&Catalogue::builtin()),
+        PatternIndex::new(&Catalogue::etalon()),
+        PatternIndex::new(&Catalogue::etalon()),
     );
     for (kind, count) in kinds() {
         for seed in 0..count / divisor {
@@ -94,7 +94,7 @@ fn compare(divisor: u64) {
 
 /// The keys of the ships in the builtin catalogue.
 fn ship_keys() -> Vec<PatternKey> {
-    let catalogue = Catalogue::builtin();
+    let catalogue = Catalogue::etalon();
     let ships = catalogue.entries().iter();
     ships
         .filter(|e| e.category == Category::Ship)
@@ -105,7 +105,7 @@ fn ship_keys() -> Vec<PatternKey> {
 /// The index decides only how soon a pattern is recognised.
 #[test]
 fn census_does_not_depend_on_the_index() {
-    let full = PatternIndex::new(&Catalogue::builtin());
+    let full = PatternIndex::new(&Catalogue::etalon());
     // Unknown ships are never found, so the ships have to be known.
     let ships = ship_keys();
     // With few patterns known, parts of unknown ones often look like known ones.

@@ -419,7 +419,7 @@ mod tests {
 
     #[test]
     fn neighbouring_areas_keep_their_own_periods() {
-        let catalogue = Catalogue::builtin();
+        let catalogue = Catalogue::etalon();
         let tumbler = catalogue.entries().iter().find(|e| e.name == "tumbler");
         let tumbler = tumbler.expect("in the catalogue").rle.as_str();
         // Periods 15 and 14: together they repeat only after 210 ticks.

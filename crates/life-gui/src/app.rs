@@ -149,13 +149,13 @@ impl App {
             Err(e) => {
                 let message = format!(
                     "The pattern catalogue {} could not be read: {}\n\n\
-                     The built-in catalogue is used instead. The file is left as it is, \
+                     No names are loaded. The file is left as it is, \
                      and new names cannot be saved until it is repaired.",
                     Catalogue::default_path().display(),
                     describe_catalogue_error(&e)
                 );
                 log::error!("{message}");
-                (Catalogue::builtin(), Some(message))
+                (Catalogue::empty(), Some(message))
             }
         };
         App {
@@ -842,7 +842,7 @@ mod tests {
     const BLOCK: [Cell; 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
 
     fn app() -> App {
-        App::with_catalogue(Ok(Catalogue::builtin()))
+        App::with_catalogue(Ok(Catalogue::etalon()))
     }
 
     /// A window with an 800×600 canvas area beside the statistics panel.
@@ -1219,7 +1219,7 @@ mod tests {
         run_frame(&ctx, &mut app);
         let sim = Simulation::new(
             &BLOCK,
-            PatternIndex::new(&Catalogue::builtin()),
+            PatternIndex::new(&Catalogue::etalon()),
             EVICT_DELAY,
         );
         let worker = Worker::spawn(sim, Arc::clone(&app.catalogue), Box::new(|| panic!("boom")));
@@ -1692,7 +1692,7 @@ mod tests {
     fn saved_app() -> (tempfile::TempDir, std::path::PathBuf, App) {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = dir.path().join("catalogue.json");
-        let app = App::with_catalogue(Catalogue::load_or_init(&path));
+        let app = App::with_catalogue(Catalogue::load(&path));
         (dir, path, app)
     }
 
@@ -1820,7 +1820,7 @@ mod tests {
         let middle = beside_panel(400.0, 320.0);
         run_frame_with(&ctx, &mut app, vec![egui::Event::PointerMoved(middle)]);
         assert_eq!(app.hover, ["galaxy"]);
-        let reloaded = Catalogue::load_or_init(&path).unwrap();
+        let reloaded = Catalogue::load(&path).unwrap();
         assert_eq!(reloaded.name_of(&key(GALAXY)), Some("galaxy"));
     }
 
@@ -1859,7 +1859,7 @@ mod tests {
         };
         run_frame_with(&ctx, &mut app, vec![egui::Event::Text("spiral".into())]);
         run_frame_with(&ctx, &mut app, vec![enter]);
-        let reloaded = Catalogue::load_or_init(&path).unwrap();
+        let reloaded = Catalogue::load(&path).unwrap();
         assert_eq!(reloaded.name_of(&key(GALAXY)), Some("spiral"));
     }
 
@@ -1894,7 +1894,7 @@ mod tests {
         app.form_open = false;
         let sim = Simulation::new(
             &at("3o!", 0, 0),
-            PatternIndex::new(&Catalogue::builtin()),
+            PatternIndex::new(&Catalogue::etalon()),
             EVICT_DELAY,
         );
         app.sim = Sim::Finished(Box::new(sim));
