@@ -10,7 +10,7 @@ use life_core::stats::{StatsFile, read_soup};
 use tempfile::TempDir;
 
 const RECT: &str = "--template rect --m 16 --n 16 --p 0.5";
-const RECT_STATS: &str = "stats-rect-16x16-p0.5-none.json";
+const RECT_STATS: &str = "stats/rect-16x16-p0.5-none.json";
 
 fn rect_kind(m: u32, n: u32, p: f64) -> SoupKind {
     SoupKind {
@@ -191,10 +191,11 @@ fn rejects_bad_arguments() {
 fn bad_files_are_refused_and_nothing_is_written() {
     let bad = RECT_STATS;
     let dir = scratch();
+    fs::create_dir_all(dir.path().join("stats")).expect("made");
     fs::write(dir.path().join(bad), "{").expect("written");
     let stderr = fail(dir.path(), &format!("{RECT} --soups 5"));
-    assert!(stderr.contains(bad), "{stderr}");
-    assert_eq!(files(dir.path()), [bad]);
+    assert!(stderr.contains("rect-16x16-p0.5-none.json"), "{stderr}");
+    assert_eq!(files(dir.path()), ["stats"]);
     assert_eq!(fs::read_to_string(dir.path().join(bad)).expect("read"), "{");
     // An output directory that is a file.
     let dir = scratch();
@@ -227,7 +228,7 @@ fn read_only_stats_file_is_refused_before_the_run() {
 
     fs::set_permissions(&path, writable).expect("made writable");
     assert!(
-        stderr.contains(RECT_STATS) && stderr.contains("read-only"),
+        stderr.contains("rect-16x16-p0.5-none.json") && stderr.contains("read-only"),
         "{stderr}"
     );
     assert_eq!(fs::read_to_string(&path).expect("read"), before);

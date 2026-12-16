@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalogue::{Catalogue, display_name};
 use crate::pattern::{Category, PatternKey, from_key};
 use crate::rle::{self, RleError};
 use crate::shape::{bbox, translate};
@@ -27,9 +28,11 @@ const MARKER: &str = "life-observer soup";
 /// offset to it cannot overflow.
 const MAX_ORIGIN: u32 = 1 << 30;
 
-/// What is known about one pattern.
+/// What is known about one pattern. `name` is its name in the catalogue when
+/// the file was last saved, or the `unknown` label if it has none.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct PatternStat {
+    pub name: String,
     pub occurrences: u64,
     pub category: Category,
     pub period: u32,
@@ -94,9 +97,9 @@ impl StatsFile {
         }
     }
 
-    /// Where the statistics of `kind` are kept in `dir`.
+    /// Where the statistics of `kind` are kept: the `stats` folder of `dir`.
     pub fn path(dir: &Path, kind: &SoupKind) -> PathBuf {
-        dir.join(format!("stats-{}.json", kind.slug()))
+        dir.join("stats").join(format!("{}.json", kind.slug()))
     }
 
     /// The statistics saved in `dir`, or empty ones if there is no file. A
@@ -158,10 +161,21 @@ impl StatsFile {
         }
     }
 
+    /// Sets the name of every pattern from the catalogue: its name there, or
+    /// its `unknown` label. Done before saving, so that names added since the
+    /// last save are written.
+    pub fn name_patterns(&mut self, catalogue: &Catalogue) {
+        for (rle, stat) in self.patterns.iter_mut() {
+            let key = PatternKey::from_rle(rle).expect("counted patterns are periodic");
+            stat.name = display_name(catalogue, &from_key(&key));
+        }
+    }
+
     /// Writes the file through a temporary one, so that a killed run cannot
     /// leave it half written.
     pub fn save(&self, dir: &Path) -> Result<(), StatsError> {
         let path = Self::path(dir, &self.soup);
+        fs::create_dir_all(dir.join("stats")).map_err(StatsError::Io)?;
         // Named after the process, so that two runs do not share it.
         let mut temporary = OsString::from(&path);
         temporary.push(format!(".{}.tmp", std::process::id()));
@@ -181,12 +195,13 @@ impl StatsFile {
     /// Writes these statistics to a new file beside the one of their kind,
     /// for when they cannot be merged into it, and returns its path.
     pub fn save_unsaved(&self, dir: &Path) -> io::Result<PathBuf> {
-        let path = dir.join(format!(
-            "stats-{}.unsaved-{}.json",
+        let folder = dir.join("stats");
+        let path = folder.join(format!(
+            "{}.unsaved-{}.json",
             self.soup.slug(),
             std::process::id()
         ));
-        fs::create_dir_all(dir)?;
+        fs::create_dir_all(&folder)?;
         fs::File::create_new(&path)?.write_all(self.to_json().as_bytes())?;
         Ok(path)
     }
@@ -205,10 +220,11 @@ impl StatsFile {
     }
 }
 
-/// The entry of a pattern not yet counted.
+/// The entry of a pattern not yet counted; it is named when it is saved.
 fn new_stat(key: &PatternKey) -> PatternStat {
     let pattern = from_key(key);
     PatternStat {
+        name: String::new(),
         occurrences: 0,
         category: pattern.category(),
         period: pattern.period,
@@ -338,6 +354,7 @@ mod tests {
         );
         assert_eq!(stats.starting_cells_settled, 100);
         let block = PatternStat {
+            name: String::from("block"),
             occurrences: 2,
             category: Category::Still,
             period: 1,
@@ -377,7 +394,10 @@ mod tests {
         let stats = sample();
         stats.save(dir.path()).expect("saved");
         let path = StatsFile::path(dir.path(), &stats.soup);
-        assert_eq!(path, dir.path().join("stats-rect-16x16-p0.5-none.json"));
+        assert_eq!(
+            path,
+            dir.path().join("stats").join("rect-16x16-p0.5-none.json")
+        );
         assert!(path.exists());
         let read = StatsFile::load_or_new(dir.path(), &stats.soup).expect("loaded");
         assert_eq!(read, stats);
@@ -460,7 +480,12 @@ mod tests {
             .expect("listed")
             .map(|e| e.expect("an entry").file_name())
             .collect();
-        assert_eq!(names, ["stats-rect-16x16-p0.5-none.json"]);
+        assert_eq!(names, ["stats"]);
+        let folder: Vec<_> = fs::read_dir(dir.path().join("stats"))
+            .expect("listed")
+            .map(|e| e.expect("an entry").file_name())
+            .collect();
+        assert_eq!(folder, ["rect-16x16-p0.5-none.json"]);
     }
 
     #[test]

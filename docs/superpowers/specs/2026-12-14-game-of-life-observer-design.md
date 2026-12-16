@@ -357,8 +357,10 @@ table, then the total table of every run with the same parameters.
 
 **Statistics file**
 
-- One JSON file per kind of soup (template + parameters + symmetry),
-  accumulating across runs. Each run's own counts are printed separately from
+- One JSON file per kind of soup (template + parameters + symmetry), kept in
+  the `stats` folder of the output directory, accumulating across runs. Each
+  pattern's block has a `name`: its catalogue name, or its `unknown` label,
+  as of the last save. Each run's own counts are printed separately from
   that file's total.
 - Contains: soups run, soups settled, soups unsettled, total starting live
   cells of the settled soups, and per pattern the total number of

@@ -274,16 +274,14 @@ mod tests {
         (dir, path)
     }
 
-    fn json(entries: &[Entry]) -> String {
-        serde_json::to_string(entries).expect("entries serialise")
-    }
-
     #[test]
     fn missing_file_is_refused_and_not_created() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = dir.path().join("catalogue.json");
         let result = Catalogue::load(&path);
-        assert!(matches!(result, Err(CatalogueError::Io(ref e)) if e.kind() == ErrorKind::NotFound));
+        assert!(
+            matches!(result, Err(CatalogueError::Io(ref e)) if e.kind() == ErrorKind::NotFound)
+        );
         assert!(!path.exists());
         assert_eq!(fs::read_dir(dir.path()).expect("listed").count(), 0);
     }

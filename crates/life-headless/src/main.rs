@@ -120,13 +120,16 @@ struct Job<'a> {
 struct Unsaved<'a> {
     /// `None` if no statistics are kept.
     out: Option<&'a Path>,
+    /// Names the patterns in the statistics file.
+    catalogue: &'a Catalogue,
     totals: StatsFile,
 }
 
 impl<'a> Unsaved<'a> {
-    fn new(out: Option<&'a Path>, kind: &SoupKind) -> Self {
+    fn new(out: Option<&'a Path>, kind: &SoupKind, catalogue: &'a Catalogue) -> Self {
         Unsaved {
             out,
+            catalogue,
             totals: StatsFile::new(kind),
         }
     }
@@ -142,7 +145,7 @@ impl<'a> Unsaved<'a> {
         if self.totals == StatsFile::new(&self.totals.soup) {
             return;
         }
-        match merge_into_file(out, &self.totals) {
+        match merge_into_file(out, &self.totals, self.catalogue) {
             Ok(()) => self.totals = StatsFile::new(&self.totals.soup),
             Err(why) => eprintln!("warning: {why}\nthe counts are kept for the next attempt"),
         }
@@ -151,7 +154,7 @@ impl<'a> Unsaved<'a> {
     /// Saves what is left, as [`save_totals`] does.
     fn finish(self) -> Result<(), String> {
         match self.out {
-            Some(out) => save_totals(out, &self.totals),
+            Some(out) => save_totals(out, &self.totals, self.catalogue),
             None => Ok(()),
         }
     }
@@ -224,7 +227,7 @@ fn run(args: &Args) -> Result<ExitCode, String> {
         .threads
         .or_else(|| thread::available_parallelism().ok())
         .map_or(1, NonZeroUsize::get);
-    let mut unsaved = Unsaved::new(stats_out, &job.kind);
+    let mut unsaved = Unsaved::new(stats_out, &job.kind, &catalogue);
     let totals = run_soups(&job, threads, &mut unsaved);
 
     let saved = unsaved.finish();
@@ -325,8 +328,8 @@ fn check_writable(out: &Path, stats: Option<&Path>) -> Result<(), String> {
 /// Adds the totals of this run to the statistics file, which is read again in
 /// case another run has saved since the start. If that fails, the totals go to
 /// a file of their own, named in the error.
-fn save_totals(out: &Path, totals: &StatsFile) -> Result<(), String> {
-    merge_into_file(out, totals).map_err(|why| match totals.save_unsaved(out) {
+fn save_totals(out: &Path, totals: &StatsFile, catalogue: &Catalogue) -> Result<(), String> {
+    merge_into_file(out, totals, catalogue).map_err(|why| match totals.save_unsaved(out) {
         Ok(path) => format!(
             "{why}\nthe totals of this run not saved there are in {}",
             path.display()
@@ -337,10 +340,11 @@ fn save_totals(out: &Path, totals: &StatsFile) -> Result<(), String> {
 
 /// Adds `totals` to the statistics file as it is now; a file that cannot be
 /// merged into is left as it is.
-fn merge_into_file(out: &Path, totals: &StatsFile) -> Result<(), String> {
+fn merge_into_file(out: &Path, totals: &StatsFile, catalogue: &Catalogue) -> Result<(), String> {
     let kind = &totals.soup;
     load_stats(out, kind).and_then(|mut file| {
         file.merge(totals);
+        file.name_patterns(catalogue);
         file.save(out).map_err(|e| stats_error(out, kind, e))
     })
 }
@@ -484,6 +488,13 @@ mod tests {
         }
     }
 
+    /// The reference catalogue, for the tests that name patterns.
+    fn etalon() -> &'static Catalogue {
+        static CATALOGUE: std::sync::LazyLock<Catalogue> =
+            std::sync::LazyLock::new(Catalogue::etalon);
+        &CATALOGUE
+    }
+
     fn stats_of(soups: u64) -> StatsFile {
         let mut stats = StatsFile::new(&kind());
         stats.soups_run = soups;
@@ -510,7 +521,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = StatsFile::path(dir.path(), &kind());
         fs::write(&path, "{").expect("written");
-        let error = save_totals(dir.path(), &stats_of(7)).expect_err("refused");
+        let error = save_totals(dir.path(), &stats_of(7), etalon()).expect_err("refused");
         assert_eq!(fs::read_to_string(&path).expect("read"), "{");
         assert_kept(dir.path(), &error);
     }
@@ -518,13 +529,13 @@ mod tests {
     #[test]
     fn totals_are_kept_when_the_file_cannot_be_saved() {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        save_totals(dir.path(), &stats_of(2)).expect("saved");
+        save_totals(dir.path(), &stats_of(2), etalon()).expect("saved");
         // A directory where `StatsFile::save` puts its temporary file.
         let path = StatsFile::path(dir.path(), &kind());
         let mut temporary = path.clone().into_os_string();
         temporary.push(format!(".{}.tmp", std::process::id()));
         fs::create_dir(temporary).expect("created");
-        let error = save_totals(dir.path(), &stats_of(7)).expect_err("not saved");
+        let error = save_totals(dir.path(), &stats_of(7), etalon()).expect_err("not saved");
         assert_eq!(load_stats(dir.path(), &kind()), Ok(stats_of(2)));
         assert_kept(dir.path(), &error);
     }
@@ -547,7 +558,7 @@ mod tests {
 
     /// Runs `job` on `threads` workers and saves what is left at the end.
     fn run_and_finish(job: &Job, threads: usize) -> StatsFile {
-        let mut unsaved = Unsaved::new(Some(job.out), &job.kind);
+        let mut unsaved = Unsaved::new(Some(job.out), &job.kind, etalon());
         let totals = run_soups(job, threads, &mut unsaved);
         unsaved.finish().expect("saved");
         totals
@@ -557,7 +568,7 @@ mod tests {
     fn checkpoints_save_while_the_run_goes_on() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let job = job(dir.path(), 30, run_fast_with_limit);
-        let mut unsaved = Unsaved::new(Some(dir.path()), &kind());
+        let mut unsaved = Unsaved::new(Some(dir.path()), &kind(), etalon());
         let totals = run_soups(&job, 3, &mut unsaved);
         assert_eq!(totals.soups_run, 30);
         // With no time between checkpoints, every hand-over is already saved.
@@ -605,7 +616,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let path = StatsFile::path(dir.path(), &kind());
         fs::write(&path, "{").expect("written");
-        let mut unsaved = Unsaved::new(Some(dir.path()), &kind());
+        let mut unsaved = Unsaved::new(Some(dir.path()), &kind(), etalon());
         unsaved.add(&stats_of(3));
         unsaved.checkpoint();
         assert_eq!(fs::read_to_string(&path).expect("read"), "{");
@@ -620,7 +631,7 @@ mod tests {
     #[test]
     fn side_file_holds_only_what_no_checkpoint_saved() {
         let dir = tempfile::tempdir().expect("a temporary directory");
-        let mut unsaved = Unsaved::new(Some(dir.path()), &kind());
+        let mut unsaved = Unsaved::new(Some(dir.path()), &kind(), etalon());
         unsaved.add(&stats_of(2));
         unsaved.checkpoint();
         let path = StatsFile::path(dir.path(), &kind());

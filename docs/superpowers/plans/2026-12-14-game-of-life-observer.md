@@ -604,7 +604,7 @@ Carrying evicted tallies across checks needs `Classifier::with_evicted(cache, ev
 ```rust
 // stats.rs
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
-pub struct PatternStat { pub occurrences: u64, pub category: Category, pub period: u32 }
+pub struct PatternStat { pub name: String, pub occurrences: u64, pub category: Category, pub period: u32 } // name: catalogue name or `unknown <label>`, set from the catalogue before each save
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct StatsFile { pub version: u32, pub soup: SoupKind, pub step_limit: u64, pub period_limit: u32,
                        pub soups_run: u64, pub soups_settled: u64, pub soups_unsettled: u64,
@@ -612,7 +612,8 @@ pub struct StatsFile { pub version: u32, pub soup: SoupKind, pub step_limit: u64
 #[derive(Debug)] pub enum StatsError { Io(std::io::Error), Corrupt(String), KindMismatch, LimitMismatch { file_step: u64, file_period: u32 } }
 impl StatsFile {
     pub fn new(kind: &SoupKind) -> Self;                       // current STEP_LIMIT / PERIOD_LIMIT
-    pub fn path(dir: &Path, kind: &SoupKind) -> PathBuf;       // dir/"stats-<slug>.json"
+    pub fn path(dir: &Path, kind: &SoupKind) -> PathBuf;       // dir/"stats"/"<slug>.json"; save creates the stats folder
+    pub fn name_patterns(&mut self, catalogue: &Catalogue);    // sets each PatternStat.name from the catalogue
     pub fn load_or_new(dir: &Path, kind: &SoupKind) -> Result<Self, StatsError>;
     pub fn add(&mut self, r: &RunResult);                      // unsettled: only soups_run and soups_unsettled change; category and period of a new key come from pattern::from_key
     pub fn merge(&mut self, other: &StatsFile);
@@ -655,7 +656,7 @@ Summary printed to stdout: base seed, then this run's soups run / settled / unse
 #[test] fn unsettled_roundtrip()         // write_unsettled then read_soup: same cells at the same positions, same SoupSpec
 #[test] fn read_plain_rle()              // glider RLE without metadata → spec None, 5 cells, bbox centred on the origin
 // tests/cli.rs  (run the built binary via env!("CARGO_BIN_EXE_life-headless") in a tempdir)
-#[test] fn runs_and_writes_stats()       // --template rect --m 16 --n 16 --p 0.5 --soups 200 --seed 1: exit 0; stats-rect-16x16-p0.5-none.json has soups_run 200; stdout contains "block"
+#[test] fn runs_and_writes_stats()       // --template rect --m 16 --n 16 --p 0.5 --soups 200 --seed 1: exit 0; stats/rect-16x16-p0.5-none.json has soups_run 200 and each pattern block has a name; stdout contains "block"
 #[test] fn thread_count_does_not_change_totals() // --threads 1 vs --threads 4, same seed, separate dirs → identical JSON
 #[test] fn second_run_accumulates()      // run twice in one dir → soups_run 400
 #[test] fn empty_soups_print_zero()      // --p 0 --soups 10: exit 0, settled 10, no "NaN" or "inf" in stdout
