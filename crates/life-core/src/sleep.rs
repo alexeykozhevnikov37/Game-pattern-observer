@@ -29,6 +29,7 @@ pub(crate) type Owners = Vec<(u16, u64)>;
 
 /// A tile whose content repeats: it holds `rows[k]` at every generation
 /// `t0 + k` plus a multiple of the period.
+#[derive(Clone)]
 pub(crate) struct Recorded {
     t0: u64,
     rows: Vec<Rows>,
@@ -99,6 +100,7 @@ impl Recorded {
 }
 
 /// A recording in progress: consecutive steps from `t0`.
+#[derive(Clone)]
 struct Running {
     t0: u64,
     /// The lcm of the periods of the owners seen so far.
@@ -108,7 +110,7 @@ struct Running {
 }
 
 /// The recordings of all tiles, finished and in progress.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Recordings {
     done: FxHashMap<TileCoord, Recorded>,
     running: FxHashMap<TileCoord, Running>,

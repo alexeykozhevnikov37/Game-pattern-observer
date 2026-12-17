@@ -76,6 +76,14 @@ impl History {
         self.y_max = self.y_max.max(largest);
     }
 
+    /// Drops the rows from `len` on.
+    pub fn truncate(&mut self, len: usize) {
+        if len < self.rows.len() {
+            self.rows.truncate(len);
+            self.y_max = self.rows.iter().flatten().copied().max().unwrap_or(0);
+        }
+    }
+
     pub fn y_max(&self) -> u64 {
         self.y_max
     }
@@ -197,5 +205,18 @@ mod tests {
         assert_eq!(h.y_max(), 5);
         h.extend(1, &[B, C]);
         assert_eq!(h.y_max(), 9);
+    }
+
+    #[test]
+    fn truncate_drops_rows_and_recomputes_the_maximum() {
+        let mut h = History::default();
+        h.extend(0, &[[1; 5], [9; 5], [3; 5]]);
+        assert_eq!(h.y_max(), 9);
+        h.truncate(1);
+        assert_eq!(h.rows, [[1; 5]]);
+        assert_eq!(h.y_max(), 1);
+        h.truncate(5);
+        assert_eq!(h.rows, [[1; 5]]);
+        assert_eq!(h.y_max(), 1);
     }
 }

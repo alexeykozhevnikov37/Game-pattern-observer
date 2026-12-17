@@ -263,6 +263,7 @@ mod tests {
             history_from: 0,
             history: Vec::new(),
             outcome: None,
+            can_step_back: false,
         }
     }
 

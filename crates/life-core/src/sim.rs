@@ -17,6 +17,7 @@ pub enum Outcome {
 }
 
 /// A universe with its classifier, stepped until the stop rule says so.
+#[derive(Clone)]
 pub struct Simulation {
     pub universe: Universe,
     pub classifier: Classifier,
@@ -146,6 +147,28 @@ mod tests {
 
     fn live(cells: &[Cell]) -> RunResult {
         run_live(cells, builtin()).0
+    }
+
+    #[test]
+    fn a_clone_runs_the_same() {
+        let mut a = Simulation::new(&at(R_PENTOMINO, 0, 0), builtin(), EVICT_DELAY);
+        for _ in 0..200 {
+            a.step();
+        }
+        let mut b = a.clone();
+        loop {
+            let (x, y) = (a.step(), b.step());
+            assert_eq!(x, y);
+            assert_eq!(a.universe.generation(), b.universe.generation());
+            assert_eq!(a.classifier.counts(), b.classifier.counts());
+            if x.is_some() {
+                break;
+            }
+        }
+        assert_eq!(a.universe.cells(), b.universe.cells());
+        assert_eq!(a.classifier.census(), b.classifier.census());
+        assert_eq!(a.classifier.detected(), b.classifier.detected());
+        assert_eq!(a.classifier.evicted(), b.classifier.evicted());
     }
 
     #[test]
