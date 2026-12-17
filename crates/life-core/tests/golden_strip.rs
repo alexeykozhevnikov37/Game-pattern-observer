@@ -20,11 +20,7 @@ fn run(seed: u64) -> (Outcome, u64, u64, u64, u64, u64) {
         },
         seed,
     });
-    let mut sim = Simulation::new(
-        &cells,
-        PatternIndex::new(&Catalogue::etalon()),
-        EVICT_DELAY,
-    );
+    let mut sim = Simulation::new(&cells, PatternIndex::new(&Catalogue::etalon()), EVICT_DELAY);
     let mut signature = 0u64;
     loop {
         let outcome = sim.step();

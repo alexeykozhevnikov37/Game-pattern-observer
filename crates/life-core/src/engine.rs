@@ -25,6 +25,8 @@ pub struct Universe {
     tiles: FxHashMap<TileCoord, Tile>,
     /// Tiles whose content the last step changed, sorted.
     changed: Vec<TileCoord>,
+    /// For each tile in `changed`, the cells the last step flipped.
+    diffs: Vec<Tile>,
     /// Tiles with a cell that changed in the last step or touches one that
     /// did. Unsorted, with repeats.
     woken: Vec<TileCoord>,
@@ -120,16 +122,25 @@ impl Universe {
 
     /// Advances the universe by one generation.
     pub fn step(&mut self) {
-        let updates: Vec<(TileCoord, Tile)> = self
-            .active_tiles()
-            .into_iter()
-            .filter_map(|t| self.next_tile(t).map(|next| (t, next)))
-            .collect();
+        // Both buffers of the last step are used again. The next content of each
+        // changed tile is put in `diffs` and turned into the difference there.
+        let (mut changed, mut diffs) = (
+            std::mem::take(&mut self.changed),
+            std::mem::take(&mut self.diffs),
+        );
+        changed.clear();
+        diffs.clear();
+        for t in self.active_tiles() {
+            if let Some(next) = self.next_tile(t) {
+                changed.push(t);
+                diffs.push(next);
+            }
+        }
 
-        self.changed.clear();
         self.woken.clear();
         self.edited.clear();
-        for (t, next) in updates {
+        for (&t, rows) in changed.iter().zip(&mut diffs) {
+            let next = *rows;
             let old = if next == EMPTY {
                 self.tiles.remove(&t)
             } else {
@@ -138,9 +149,12 @@ impl Universe {
             self.population += count(&next);
             let old = old.unwrap_or(EMPTY);
             self.population -= count(&old);
-            self.changed.push(t);
+            for (d, o) in rows.iter_mut().zip(&old) {
+                *d ^= o;
+            }
             wake(t, &old, &next, &mut self.woken);
         }
+        (self.changed, self.diffs) = (changed, diffs);
         self.generation += 1;
     }
 
@@ -180,6 +194,14 @@ impl Universe {
     /// including tiles that became empty. Sorted ascending.
     pub fn changed_tiles(&self) -> &[TileCoord] {
         &self.changed
+    }
+
+    /// Which cells the last [`step`](Self::step) flipped: entry `i` belongs to
+    /// `changed_tiles()[i]`, and bit `x` of row `y` is set when that cell
+    /// differs from before the step. Edits by [`set`](Self::set) or
+    /// [`remove`](Self::remove) do not show here.
+    pub fn changed_rows(&self) -> &[[u64; SIZE]] {
+        &self.diffs
     }
 
     /// The rows of tile `t`, bit `i` being column `i`; `None` if it has no live
@@ -485,6 +507,57 @@ mod tests {
         assert_eq!(u.changed_tiles(), [(0, 0)]);
         u.step();
         assert_eq!(u.changed_tiles(), [(0, 0)]);
+    }
+
+    #[test]
+    fn changed_rows_mark_exactly_the_cells_that_flipped() {
+        let mut u = Universe::from_cells([(1, 0), (1, 1), (1, 2)]); // blinker
+        u.step();
+        assert_eq!(u.changed_tiles(), [(0, 0)]);
+        let rows = &u.changed_rows()[0];
+        assert_eq!(rows[0], 0b010);
+        assert_eq!(rows[1], 0b101);
+        assert_eq!(rows[2], 0b010);
+        assert!(rows[3..].iter().all(|&r| r == 0));
+    }
+
+    #[test]
+    fn changed_rows_are_empty_for_a_block_and_parallel_to_changed_tiles() {
+        let mut u = Universe::from_cells(block(0, 0));
+        u.step();
+        assert!(u.changed_rows().is_empty());
+        let mut g = Universe::from_cells(glider(0, 0));
+        for _ in 0..300 {
+            g.step();
+            assert_eq!(g.changed_rows().len(), g.changed_tiles().len());
+        }
+    }
+
+    #[test]
+    fn changed_rows_are_the_difference_of_each_changed_tile() {
+        // An R-pentomino on a tile corner, so several tiles change and some empty.
+        let mut u = Universe::from_cells([(64, 63), (65, 63), (63, 64), (64, 64), (64, 65)]);
+        for _ in 0..200 {
+            let before = u.clone();
+            u.step();
+            for (t, rows) in u.changed_tiles().iter().zip(u.changed_rows()) {
+                let (old, new) = (
+                    before.tile(*t).copied().unwrap_or(EMPTY),
+                    u.tile(*t).copied().unwrap_or(EMPTY),
+                );
+                assert!((0..64).all(|y| rows[y] == old[y] ^ new[y]), "tile {t:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_without_changes_leaves_nothing_of_the_step_before() {
+        let mut u = Universe::from_cells([(0, 0), (1, 0)]);
+        u.step();
+        assert_eq!(u.changed_tiles(), [(0, 0)]);
+        u.step();
+        assert!(u.changed_tiles().is_empty());
+        assert!(u.changed_rows().is_empty());
     }
 
     #[test]

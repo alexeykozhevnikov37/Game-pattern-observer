@@ -40,6 +40,37 @@
 //! is about a twentieth of the time. The rest is split roughly evenly between
 //! checking tracked objects against their next phase, matching masks around
 //! loose cells, and fingerprinting areas to find repeats.
+//!
+//! Measured 2026-12-17, after the big soup speed-ups. Old and new release
+//! builds were run in turn. Another process was compiling and testing for much
+//! of the time, so the strip and the huge soups are medians of three runs each
+//! with no build tool seen running, and the tiny soups are medians of all runs
+//! (eight old, seven new, 99 s to 332 s for the same work).
+//!
+//! | check                    | budget       | before                 | now                    |
+//! |--------------------------|--------------|------------------------|------------------------|
+//! | tiny_soups_throughput    | >= 2,000/s   | 123/s (162 s)          | 159/s (126 s)          |
+//! | huge_soup_fast           | <= 60 s      | 9.9 s                  | 3.3 s                  |
+//! | huge_soup_live_overhead  | <= 5x bare   | 22.8 s / 0.96 s bare   | 22.4 s / 1.11 s bare   |
+//! | settled_strip_step_time  | <= 1.0 ms    | 0.38 ms a step         | 0.55 ms a step         |
+//!
+//! `huge_soup_fast` is no longer comparable: no check starts in its 2,000
+//! steps now, so it times bare stepping only. It says nothing about the speed
+//! of checks. The calm step of the strip got slower, and so did bare stepping
+//! of the huge soup.
+//!
+//! Both were fixed the same day: only awake still lifes are looked at cell by
+//! cell, and a step reuses the buffers of the last one. Medians of three runs
+//! of the fixed build alone, with nothing else building; the old and before-fix
+//! figures of the strip are those above.
+//!
+//! | check                    | budget       | now                     |
+//! |--------------------------|--------------|-------------------------|
+//! | settled_strip_step_time  | <= 1.0 ms    | 0.37 ms a step          |
+//! | huge_soup_live_overhead  | <= 5x bare   | 21.5 s / 0.62 s bare    |
+//!
+//! The ratio of the huge soup is higher than before (about 35x) because bare
+//! stepping got faster.
 
 use std::time::{Duration, Instant};
 
@@ -85,11 +116,7 @@ fn huge_soup_fast() {
     const GENERATIONS: u64 = 2_000;
     let cells = soup(2000, 2000, 1);
     let start = Instant::now();
-    let (r, _) = run_fast_checks_only(
-        &cells,
-        PatternIndex::new(&Catalogue::etalon()),
-        GENERATIONS,
-    );
+    let (r, _) = run_fast_checks_only(&cells, PatternIndex::new(&Catalogue::etalon()), GENERATIONS);
     let elapsed = start.elapsed();
     println!(
         "2000x2000 soup, run_fast to generation {}: {elapsed:?}",
@@ -113,11 +140,7 @@ fn huge_soup_live_overhead() {
     let bare = start.elapsed();
 
     let start = Instant::now();
-    let mut sim = Simulation::new(
-        &cells,
-        PatternIndex::new(&Catalogue::etalon()),
-        EVICT_DELAY,
-    );
+    let mut sim = Simulation::new(&cells, PatternIndex::new(&Catalogue::etalon()), EVICT_DELAY);
     while sim.universe.generation() < GENERATIONS {
         assert!(sim.step().is_none(), "the huge soup settled early");
     }
@@ -152,11 +175,7 @@ fn settled_strip_step_time() {
     const CALM_FROM: u64 = 4_500;
     let mut best: Option<(Duration, Duration)> = None;
     for _ in 0..3 {
-        let mut sim = Simulation::new(
-            &cells,
-            PatternIndex::new(&Catalogue::etalon()),
-            EVICT_DELAY,
-        );
+        let mut sim = Simulation::new(&cells, PatternIndex::new(&Catalogue::etalon()), EVICT_DELAY);
         let (mut chaotic, mut calm) = (Duration::ZERO, Duration::ZERO);
         let outcome = loop {
             let start = Instant::now();

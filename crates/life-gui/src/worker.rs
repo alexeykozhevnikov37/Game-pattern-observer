@@ -11,7 +11,7 @@ use life_core::pattern::{Category, PatternKey, Periodic, from_key};
 use life_core::sim::{Outcome, Simulation};
 use life_core::{Cell, Rect};
 
-use crate::render::render;
+use crate::render::render_classified;
 use crate::view::View;
 
 /// How fast a running simulation goes.
@@ -378,10 +378,9 @@ impl Runner {
 
         let (w, h) = request.size;
         let mut rgba = vec![0; w * h * 4];
-        let category = |c: Cell| Some(classifier.category_at(c));
-        render(
+        render_classified(
             &self.sim.universe,
-            &category,
+            classifier,
             &request.view,
             w,
             h,
