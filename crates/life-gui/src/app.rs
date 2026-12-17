@@ -47,6 +47,8 @@ pub enum Action {
     PanRightDrag,
     NamePattern,
     Animate,
+    StepBack,
+    Restart,
 }
 
 /// Whether `action` can be taken in `state`.
@@ -60,6 +62,8 @@ pub fn allowed(state: State, action: Action) -> bool {
         Step => state != State::Finished,
         PanRightDrag | Animate => state != State::Editing,
         NamePattern => state == State::Finished,
+        StepBack => matches!(state, State::Running | State::Paused),
+        Restart => state != State::Editing,
     }
 }
 
@@ -78,6 +82,8 @@ enum Command {
     Pause,
     Resume,
     Step,
+    StepBack,
+    Restart,
 }
 
 /// The simulation in each state.
@@ -226,6 +232,8 @@ impl App {
             Some(Command::Pause) => self.pause(true),
             Some(Command::Resume) => self.pause(false),
             Some(Command::Step) => self.step(&ctx),
+            Some(Command::StepBack) => self.step_back(&ctx),
+            Some(Command::Restart) => self.restart(),
             None => {}
         }
         if !ctx.input(|i| i.pointer.any_down()) {
@@ -236,11 +244,11 @@ impl App {
     fn toolbar(&mut self, ui: &mut egui::Ui) -> Option<Command> {
         let mut command = None;
         let state = self.state;
+        // Only a frame that has generations to go back to enables Step back.
+        let can_step_back = self.frame.as_ref().is_some_and(|f| f.can_step_back);
         let mut button = |ui: &mut egui::Ui, action, text, cmd| {
-            if ui
-                .add_enabled(allowed(state, action), egui::Button::new(text))
-                .clicked()
-            {
+            let enabled = allowed(state, action) && (action != Action::StepBack || can_step_back);
+            if ui.add_enabled(enabled, egui::Button::new(text)).clicked() {
                 command = Some(cmd);
             }
         };
@@ -260,6 +268,8 @@ impl App {
                 button(ui, Action::Pause, "Pause", Command::Pause);
             }
             button(ui, Action::Step, "Step", Command::Step);
+            button(ui, Action::StepBack, "Step back", Command::StepBack);
+            button(ui, Action::Restart, "Restart", Command::Restart);
             ui.separator();
             ui.label("Speed");
             let before = self.speed;
@@ -640,8 +650,8 @@ impl App {
     /// A fresh, unstarted simulation of `cells`, the view fitted to them.
     fn set_editing(&mut self, cells: &[Cell]) {
         if let Sim::Live(worker) = std::mem::replace(&mut self.sim, Sim::Editing(Universe::new())) {
-            // A dead worker has nothing left to give.
-            let _ = worker.finish();
+            // Not joined: it may be in the middle of a long replay.
+            worker.abandon();
         }
         self.sim = Sim::Editing(Universe::from_cells(cells.iter().copied()));
         self.state = State::Editing;
@@ -682,6 +692,27 @@ impl App {
             }
             Sim::Finished(_) => {}
         }
+    }
+
+    /// Goes back one generation and pauses.
+    fn step_back(&mut self, ctx: &egui::Context) {
+        let Sim::Live(worker) = &self.sim else {
+            return;
+        };
+        worker.send(Cmd::StepBack);
+        self.state = State::Paused;
+        self.requested = None;
+        self.pattern_dialog = None;
+        self.chooser = None;
+        ctx.request_repaint();
+    }
+
+    /// Gives the starting cells back for editing, keeping the view.
+    fn restart(&mut self) {
+        let cells = std::mem::take(&mut self.start_cells);
+        self.set_editing(&cells);
+        self.start_cells = cells;
+        self.fit_pending = false;
     }
 
     /// Hands the edited cells to a new worker, whose first command is `first`.
@@ -757,7 +788,9 @@ impl App {
 
     fn take_frame(&mut self, mut frame: Frame) {
         let rows = std::mem::take(&mut frame.history);
+        self.history.truncate(frame.history_from as usize);
         self.history.extend(frame.history_from, &rows);
+        self.history.truncate(frame.generation as usize + 1);
         self.frame = Some(frame);
         self.frame_is_new = true;
         self.awaiting_frame = false;
@@ -859,6 +892,8 @@ mod tests {
             (PanRightDrag, [false, true, true, true]),
             (NamePattern, [false, false, false, true]),
             (Animate, [false, true, true, true]),
+            (StepBack, [false, true, true, false]),
+            (Restart, [false, true, true, true]),
         ];
         let mut cases = 0;
         for (action, row) in table {
@@ -867,7 +902,7 @@ mod tests {
                 cases += 1;
             }
         }
-        assert_eq!(cases, 48);
+        assert_eq!(cases, 56);
     }
 
     use std::time::Instant;
@@ -1199,6 +1234,158 @@ mod tests {
         app.start(&ctx);
         click_text(&ctx, &mut app, "Step");
         assert_eq!(app.state, State::Paused);
+    }
+
+    const R_PENTOMINO: &str = "b2o$2o$bo!";
+
+    fn at_generation(n: u64) -> impl Fn(&App) -> bool {
+        move |a: &App| a.frame.as_ref().is_some_and(|f| f.generation == n)
+    }
+
+    fn generation(app: &App) -> u64 {
+        app.frame.as_ref().expect("a frame").generation
+    }
+
+    /// The cells being edited, sorted.
+    fn edited_cells(app: &App) -> Vec<Cell> {
+        let Sim::Editing(universe) = &app.sim else {
+            panic!("not editing");
+        };
+        let mut cells = universe.cells();
+        cells.sort();
+        cells
+    }
+
+    #[test]
+    fn step_back_button_goes_back_one_tick() {
+        let mut cells = BLOCK.to_vec();
+        cells.extend(at(R_PENTOMINO, 40, 0));
+        let (ctx, mut app) = editing(&cells);
+        for n in 1..=3 {
+            click_text(&ctx, &mut app, "Step");
+            run_until(&ctx, &mut app, at_generation(n));
+        }
+        click_text(&ctx, &mut app, "Step back");
+        run_until(&ctx, &mut app, at_generation(2));
+        assert_eq!(app.state, State::Paused);
+        assert_eq!(app.history.rows.len(), 3);
+        click_text(&ctx, &mut app, "Step");
+        run_until(&ctx, &mut app, at_generation(3));
+        assert_eq!(app.history.rows.len(), 4);
+    }
+
+    #[test]
+    fn step_back_does_nothing_at_generation_zero() {
+        let (ctx, mut app) = editing(&at(R_PENTOMINO, 0, 0));
+        click_text(&ctx, &mut app, "Step");
+        run_until(&ctx, &mut app, at_generation(1));
+        click_text(&ctx, &mut app, "Step back");
+        run_until(&ctx, &mut app, at_generation(0));
+        click_text(&ctx, &mut app, "Step back");
+        std::thread::sleep(Duration::from_millis(100));
+        run_frame(&ctx, &mut app);
+        assert_eq!(generation(&app), 0);
+        assert_eq!(app.history.rows.len(), 1);
+    }
+
+    #[test]
+    fn step_back_button_pauses_a_running_simulation() {
+        let (ctx, mut app) = editing(&at(R_PENTOMINO, 0, 0));
+        app.speed = Speed::PerSecond(500);
+        click_text(&ctx, &mut app, "Start");
+        run_until(&ctx, &mut app, |a| {
+            a.frame.as_ref().is_some_and(|f| f.generation > 20)
+        });
+        click_text(&ctx, &mut app, "Step back");
+        assert_eq!(app.state, State::Paused);
+        // A fresh frame, asked for once the step back has been taken.
+        let fresh = |ctx: &egui::Context, app: &mut App| {
+            std::thread::sleep(Duration::from_millis(100));
+            app.requested = None;
+            run_frame(ctx, app);
+            run_until(ctx, app, |a| !a.awaiting_frame);
+            generation(app)
+        };
+        let paused_at = fresh(&ctx, &mut app);
+        // At 500 a second, a run that went on would be 50 generations further.
+        assert_eq!(fresh(&ctx, &mut app), paused_at);
+        assert_eq!(app.state, State::Paused);
+    }
+
+    #[test]
+    fn a_step_back_closes_the_pattern_window() {
+        let (ctx, mut app) = paused_on_galaxy();
+        let before = generation(&app);
+        click_text(&ctx, &mut app, "Step");
+        run_until(&ctx, &mut app, |a| generation(a) > before);
+        let label = app.frame.as_ref().unwrap().ranked[0].name.clone();
+        click_text(&ctx, &mut app, &label);
+        assert_eq!(picked(&app), Some(&key(GALAXY)));
+        // The window is modal: a click on the toolbar would only close it, so
+        // the step back is taken directly.
+        app.step_back(&ctx);
+        assert!(app.pattern_dialog.is_none());
+        assert_eq!(app.state, State::Paused);
+    }
+
+    #[test]
+    fn restart_gives_the_starting_cells_back_for_editing() {
+        let cells = at(R_PENTOMINO, 0, 0);
+        let mut cases = Vec::new();
+        // Finished.
+        let (ctx, app) = finish(app(), &BLOCK);
+        assert_eq!(app.state, State::Finished);
+        cases.push((ctx, app, BLOCK.to_vec()));
+        // Paused.
+        let (ctx, mut app) = editing(&cells);
+        click_text(&ctx, &mut app, "Step");
+        run_until(&ctx, &mut app, at_generation(1));
+        assert_eq!(app.state, State::Paused);
+        cases.push((ctx, app, cells.clone()));
+        // Running.
+        let (ctx, mut app) = editing(&cells);
+        app.speed = Speed::PerSecond(500);
+        click_text(&ctx, &mut app, "Start");
+        run_until(&ctx, &mut app, |a| a.frame.is_some());
+        assert_eq!(app.state, State::Running);
+        cases.push((ctx, app, cells.clone()));
+        for (ctx, mut app, mut expected) in cases {
+            let (view, speed) = (app.view, app.speed);
+            click_text(&ctx, &mut app, "Restart");
+            assert_eq!(app.state, State::Editing);
+            expected.sort();
+            assert_eq!(edited_cells(&app), expected);
+            assert_eq!(app.view, view);
+            assert!(app.frame.is_none());
+            assert!(app.history.rows.is_empty());
+            assert_eq!(app.speed, speed);
+        }
+    }
+
+    #[test]
+    fn a_restarted_soup_runs_again() {
+        let (ctx, mut app) = finish(app(), &BLOCK);
+        click_text(&ctx, &mut app, "Restart");
+        assert_eq!(app.state, State::Editing);
+        click_text(&ctx, &mut app, "Start");
+        run_until(&ctx, &mut app, |a| a.state == State::Finished);
+        assert_eq!(population(&app), 4);
+    }
+
+    #[test]
+    fn restart_right_after_a_step_back() {
+        let cells = at(R_PENTOMINO, 0, 0);
+        let (ctx, mut app) = editing(&cells);
+        for n in 1..=12 {
+            click_text(&ctx, &mut app, "Step");
+            run_until(&ctx, &mut app, at_generation(n));
+        }
+        click_text(&ctx, &mut app, "Step back");
+        click_text(&ctx, &mut app, "Restart");
+        assert_eq!(app.state, State::Editing);
+        let mut sorted = cells;
+        sorted.sort();
+        assert_eq!(edited_cells(&app), sorted);
     }
 
     #[test]

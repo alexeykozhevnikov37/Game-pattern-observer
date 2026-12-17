@@ -57,7 +57,6 @@ pub enum Cmd {
     /// Takes one step and stays paused.
     Step,
     /// Goes back one generation and pauses.
-    #[allow(dead_code)] // Sent by the app from the next task on.
     StepBack,
     SetSpeed(Speed),
     Request(ViewRequest),
@@ -98,7 +97,6 @@ pub struct Frame {
     pub history: Vec<[u64; 5]>,
     pub outcome: Option<Outcome>,
     /// Whether a step back would go back.
-    #[allow(dead_code)] // Read by the app from the next task on.
     pub can_step_back: bool,
 }
 
@@ -164,7 +162,6 @@ impl Worker {
 
     /// Tells the thread to end without waiting for it, for a UI that does not
     /// want the simulation back.
-    #[allow(dead_code)] // Used by the app from the next task on.
     pub fn abandon(self) {
         self.send(Cmd::Stop);
     }
