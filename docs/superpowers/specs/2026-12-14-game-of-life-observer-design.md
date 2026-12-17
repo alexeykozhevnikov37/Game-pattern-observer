@@ -104,7 +104,7 @@ definition always produces the same cells.
 | Circle fill | r, p | Each cell within radius r is alive with probability p |
 | Gradient circle | r, p | Probability is p at the centre and falls linearly with distance to 0 at radius r |
 | Random lines | m, n, count | `count` straight lines, one cell thick, each horizontal or vertical (never diagonal or oblique), between random points of an m×n rectangle **(call: count parameter, 1-cell thickness, no probability)** |
-| Empty (GUI only) | none | No cells: a blank board to draw on |
+| Empty (GUI only) | none | No cells: a blank board to draw on. Listed first in the dialog, and the default. It opens at 50 pixels per cell |
 
 **Limits:** m and n up to 8,000, r up to 4,000, count up to 20,000.
 

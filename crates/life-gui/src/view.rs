@@ -16,7 +16,7 @@ impl View {
         let Some(r) = bounds else {
             return View {
                 centre: (0.0, 0.0),
-                px_per_cell: 20.0,
+                px_per_cell: 50.0,
             };
         };
         let (width, height) = (extent(r.x0, r.x1), extent(r.y0, r.y1));
@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn fit_empty() {
         let v = View::fit(None, CANVAS);
-        assert_eq!((v.centre, v.px_per_cell), ((0.0, 0.0), 20.0));
+        assert_eq!((v.centre, v.px_per_cell), ((0.0, 0.0), 50.0));
     }
 
     #[test]
