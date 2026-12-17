@@ -1350,8 +1350,15 @@ mod tests {
         assert_eq!(app.state, State::Running);
         cases.push((ctx, app, cells.clone()));
         for (ctx, mut app, mut expected) in cases {
-            let (view, speed) = (app.view, app.speed);
+            // Moved away from the fitted view, which a refit would bring back.
+            let view = View {
+                centre: (app.view.centre.0 + 37.0, app.view.centre.1 - 23.0),
+                px_per_cell: app.view.px_per_cell * 3.0,
+            };
+            app.view = view;
+            let speed = app.speed;
             click_text(&ctx, &mut app, "Restart");
+            run_frame(&ctx, &mut app);
             assert_eq!(app.state, State::Editing);
             expected.sort();
             assert_eq!(edited_cells(&app), expected);
