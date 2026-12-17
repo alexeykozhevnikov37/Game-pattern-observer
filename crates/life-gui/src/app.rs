@@ -936,7 +936,7 @@ mod tests {
 
     fn rect_form(m: &str, p: &str) -> NewSimForm {
         NewSimForm {
-            template_kind: 0,
+            template_kind: 1,
             m: m.into(),
             n: "100".into(),
             r: "1".into(),
@@ -953,6 +953,8 @@ mod tests {
         run_frame(&ctx, &mut app);
         assert_eq!(app.state, State::Editing);
         assert!(app.form_open);
+        assert_eq!(app.form.template_kind, dialogs::EMPTY_TEMPLATE);
+        assert_eq!(dialogs::TEMPLATES[0], "Empty");
         assert_eq!(population(&app), 0);
         assert!(app.error.is_none());
         assert!(app.naming_enabled);

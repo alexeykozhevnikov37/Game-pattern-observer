@@ -16,10 +16,10 @@ use life_core::soup::{SoupKind, SoupSpec, Symmetry, Template, generate, validate
 use crate::render::colour;
 
 /// The templates in the order of `NewSimForm::template_kind`.
-pub const TEMPLATES: [&str; 5] = ["Rectangle", "Circle", "Gradient", "Lines", "Empty"];
+pub const TEMPLATES: [&str; 5] = ["Empty", "Rectangle", "Circle", "Gradient", "Lines"];
 
 /// The template with no cells, for drawing on: it uses none of the fields.
-pub const EMPTY_TEMPLATE: usize = 4;
+pub const EMPTY_TEMPLATE: usize = 0;
 
 /// The fields of the new simulation dialog, as typed.
 #[derive(Clone, PartialEq, Debug)]
@@ -35,10 +35,11 @@ pub struct NewSimForm {
 }
 
 impl NewSimForm {
-    /// The default soup with a fresh random seed.
+    /// An empty board; the other templates start from the fields here and a
+    /// fresh random seed.
     pub fn with_random_seed() -> Self {
         NewSimForm {
-            template_kind: 0,
+            template_kind: EMPTY_TEMPLATE,
             m: "100".into(),
             n: "100".into(),
             r: "50".into(),
@@ -65,16 +66,16 @@ impl NewSimForm {
     /// The soup of the form, or a message that starts with the offending field.
     pub fn parse(&self) -> Result<SoupSpec, String> {
         let template = match self.template_kind {
-            0 => Template::Rect {
+            1 => Template::Rect {
                 m: whole("m", &self.m)?,
                 n: whole("n", &self.n)?,
                 p: probability(&self.p)?,
             },
-            1 => Template::Circle {
+            2 => Template::Circle {
                 r: whole("r", &self.r)?,
                 p: probability(&self.p)?,
             },
-            2 => Template::Gradient {
+            3 => Template::Gradient {
                 r: whole("r", &self.r)?,
                 p: probability(&self.p)?,
             },
@@ -160,12 +161,12 @@ pub fn new_sim(ctx: &egui::Context, form: &mut NewSimForm, error: Option<&str>) 
                     });
                 ui.end_row();
                 let fields: &mut [(&str, &mut String)] = match form.template_kind {
-                    0 => &mut [
+                    1 => &mut [
                         ("Width m", &mut form.m),
                         ("Height n", &mut form.n),
                         ("Density p", &mut form.p),
                     ],
-                    1 | 2 => &mut [("Radius r", &mut form.r), ("Density p", &mut form.p)],
+                    2 | 3 => &mut [("Radius r", &mut form.r), ("Density p", &mut form.p)],
                     EMPTY_TEMPLATE => &mut [],
                     _ => &mut [
                         ("Width m", &mut form.m),
@@ -461,7 +462,7 @@ mod tests {
 
     fn form() -> NewSimForm {
         NewSimForm {
-            template_kind: 0,
+            template_kind: 1,
             m: "16".into(),
             n: "16".into(),
             r: "8".into(),
@@ -497,14 +498,14 @@ mod tests {
             };
             f.parse().map(|spec| spec.kind.template)
         };
-        assert_eq!(template(1), Ok(Template::Circle { r: 8, p: 0.5 }));
-        assert_eq!(template(2), Ok(Template::Gradient { r: 8, p: 0.5 }));
+        assert_eq!(template(2), Ok(Template::Circle { r: 8, p: 0.5 }));
+        assert_eq!(template(3), Ok(Template::Gradient { r: 8, p: 0.5 }));
         let lines = Template::Lines {
             m: 16,
             n: 16,
             count: 10,
         };
-        assert_eq!(template(3), Ok(lines));
+        assert_eq!(template(4), Ok(lines));
     }
 
     #[test]
@@ -573,7 +574,7 @@ mod tests {
             ),
             (
                 NewSimForm {
-                    template_kind: 3,
+                    template_kind: 4,
                     count: "x".into(),
                     ..form()
                 },
@@ -581,7 +582,7 @@ mod tests {
             ),
             (
                 NewSimForm {
-                    template_kind: 1,
+                    template_kind: 2,
                     r: "".into(),
                     ..form()
                 },
