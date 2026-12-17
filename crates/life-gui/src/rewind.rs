@@ -1,7 +1,5 @@
 //! The live simulation with its checkpoints, for Step back.
 
-#![allow(dead_code)] // Used by the worker from the next task on.
-
 use std::time::{Duration, Instant};
 
 use life_core::sim::{Outcome, Simulation};
@@ -87,7 +85,7 @@ impl Rewind {
 
     /// Goes back up to `n` generations; returns how many it went back.
     pub fn step_back(&mut self, n: u64) -> u64 {
-        if !self.can_step_back() {
+        if n == 0 || !self.can_step_back() {
             return 0;
         }
         let generation = self.sim.universe.generation();
@@ -283,6 +281,16 @@ mod tests {
         assert!(!r.can_step_back());
         assert_eq!(r.step_back(1), 0);
         assert!(r.step().is_some());
+    }
+
+    #[test]
+    fn step_back_zero_goes_nowhere() {
+        // Without a checkpoint near the floor, a step back would take one.
+        let mut r = Rewind::with_budget(sim(&r_pentomino()), u32::MAX);
+        steps(&mut r, 500);
+        assert_eq!(r.step_back(0), 0);
+        assert_eq!(generation(&r), 500);
+        assert_eq!(r.checkpoint_generations(), [0]);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use life_core::sim::{Outcome, Simulation};
 use life_core::{Cell, Rect};
 
 use crate::render::render_classified;
+use crate::rewind::Rewind;
 use crate::view::View;
 
 /// How fast a running simulation goes.
@@ -55,6 +56,9 @@ pub enum Cmd {
     Pause,
     /// Takes one step and stays paused.
     Step,
+    /// Goes back one generation and pauses.
+    #[allow(dead_code)] // Sent by the app from the next task on.
+    StepBack,
     SetSpeed(Speed),
     Request(ViewRequest),
     Stop,
@@ -93,6 +97,9 @@ pub struct Frame {
     /// in an earlier frame.
     pub history: Vec<[u64; 5]>,
     pub outcome: Option<Outcome>,
+    /// Whether a step back would go back.
+    #[allow(dead_code)] // Read by the app from the next task on.
+    pub can_step_back: bool,
 }
 
 /// A simulation running on its own thread.
@@ -114,7 +121,7 @@ impl Worker {
         let thread = thread::spawn(move || {
             let mut runner = Runner::new(sim);
             runner.serve(&inbox, &outbox, &catalogue, repaint.as_ref());
-            runner.sim
+            runner.rewind.into_sim()
         });
         Worker {
             thread,
@@ -132,10 +139,14 @@ impl Worker {
     /// supersedes put before its own.
     pub fn latest_frame(&self) -> Option<Frame> {
         self.frames.try_iter().reduce(|older, mut newer| {
-            let mut history = older.history;
-            history.append(&mut newer.history);
+            let (from, history) = merge_history(
+                older.history_from,
+                older.history,
+                newer.history_from,
+                newer.history,
+            );
+            newer.history_from = from;
             newer.history = history;
-            newer.history_from = older.history_from;
             newer
         })
     }
@@ -149,6 +160,13 @@ impl Worker {
     pub fn stop(self) -> Simulation {
         self.finish()
             .unwrap_or_else(|message| panic!("the simulation thread panicked: {message}"))
+    }
+
+    /// Tells the thread to end without waiting for it, for a UI that does not
+    /// want the simulation back.
+    #[allow(dead_code)] // Used by the app from the next task on.
+    pub fn abandon(self) {
+        self.send(Cmd::Stop);
     }
 
     /// Whether the thread has ended without being told to, which means it
@@ -169,6 +187,23 @@ impl Worker {
                 .unwrap_or_else(|| "unknown error".to_string())
         })
     }
+}
+
+/// The history rows of two frames as one, `older` sent before `newer`. A
+/// newer frame starting at or before the older one's rows replaces those of
+/// its generations and after, which a step back undid.
+fn merge_history(
+    older_from: u64,
+    mut older: Vec<[u64; 5]>,
+    newer_from: u64,
+    mut newer: Vec<[u64; 5]>,
+) -> (u64, Vec<[u64; 5]>) {
+    if newer_from < older_from {
+        return (newer_from, newer);
+    }
+    older.truncate((newer_from - older_from) as usize);
+    older.append(&mut newer);
+    (older_from, older)
 }
 
 /// The pattern list: every pattern detected in the run, the ones most frequent
@@ -233,7 +268,7 @@ struct Lists {
 
 /// The state of the simulation thread.
 struct Runner {
-    sim: Simulation,
+    rewind: Rewind,
     running: bool,
     speed: Speed,
     /// When `owed` was last brought up to date.
@@ -251,7 +286,7 @@ impl Runner {
         let history_from = sim.universe.generation();
         let history = vec![history_row(&sim)];
         Runner {
-            sim,
+            rewind: Rewind::new(sim),
             running: false,
             speed: DEFAULT_SPEED,
             clock: Instant::now(),
@@ -284,15 +319,23 @@ impl Runner {
             };
             // Only the most recent request is answered.
             let mut request = None;
+            let mut back = 0;
             for cmd in first.into_iter().chain(inbox.try_iter()) {
                 match cmd {
                     Cmd::Run => self.run(),
                     Cmd::Pause => self.running = false,
                     Cmd::Step => self.single_step(),
+                    Cmd::StepBack => {
+                        self.running = false;
+                        back += 1;
+                    }
                     Cmd::SetSpeed(speed) => self.set_speed(speed),
                     Cmd::Request(r) => request = Some(r),
                     Cmd::Stop => return,
                 }
+            }
+            if back > 0 {
+                self.step_back(back);
             }
             if self.running {
                 self.advance();
@@ -325,14 +368,14 @@ impl Runner {
     }
 
     fn run(&mut self) {
-        if !self.running && self.sim.outcome().is_none() {
+        if !self.running && self.rewind.sim().outcome().is_none() {
             self.running = true;
             self.restart_clock();
         }
     }
 
     fn single_step(&mut self) {
-        if self.sim.outcome().is_none() {
+        if self.rewind.sim().outcome().is_none() {
             self.step();
         }
         self.running = false;
@@ -378,24 +421,31 @@ impl Runner {
     /// Advances an unfinished simulation by one generation.
     fn step(&mut self) {
         // The worker pauses itself on an outcome.
-        self.running = self.sim.step().is_none();
-        self.history.push(history_row(&self.sim));
+        self.running = self.rewind.step().is_none();
+        self.history.push(history_row(self.rewind.sim()));
+    }
+
+    /// Goes back up to `n` generations and drops the history rows of the
+    /// generations undone.
+    fn step_back(&mut self, n: u64) {
+        if self.rewind.step_back(n) == 0 {
+            return;
+        }
+        let t = self.rewind.sim().universe.generation();
+        let keep = (t + 1).saturating_sub(self.history_from);
+        self.history.truncate(keep as usize);
+        self.history_from = self.history_from.min(t + 1);
+        self.lists = None;
     }
 
     fn frame(&mut self, request: &ViewRequest, catalogue: &Catalogue) -> Frame {
-        let generation = self.sim.universe.generation();
-        let classifier = &self.sim.classifier;
+        let sim = self.rewind.sim();
+        let generation = sim.universe.generation();
+        let classifier = &sim.classifier;
 
         let (w, h) = request.size;
         let mut rgba = vec![0; w * h * 4];
-        render_classified(
-            &self.sim.universe,
-            classifier,
-            &request.view,
-            w,
-            h,
-            &mut rgba,
-        );
+        render_classified(&sim.universe, classifier, &request.view, w, h, &mut rgba);
 
         let catalogue_len = catalogue.entries().len();
         let lists = match self.lists.take() {
@@ -425,13 +475,14 @@ impl Runner {
             size: request.size,
             generation,
             counts: classifier.counts(),
-            bounds: self.sim.universe.bounds(),
+            bounds: sim.universe.bounds(),
             evicted,
             ranked,
             hover,
             history_from,
             history,
-            outcome: self.sim.outcome(),
+            outcome: sim.outcome(),
+            can_step_back: self.rewind.can_step_back(),
         }
     }
 }
@@ -800,5 +851,118 @@ mod tests {
         let f = finish(&worker);
         let sim = worker.finish().expect("alive");
         assert_eq!(sim.universe.generation(), f.generation);
+    }
+
+    #[test]
+    fn step_back_shows_the_earlier_generation() {
+        let worker = spawn(&at(R_PENTOMINO, 0, 0));
+        for _ in 0..5 {
+            worker.send(Cmd::Step);
+        }
+        worker.send(Cmd::StepBack);
+        let f = frame(&worker);
+        assert_eq!(f.generation, 4);
+        assert!(f.can_step_back);
+
+        let fresh = spawn(&at(R_PENTOMINO, 0, 0));
+        for _ in 0..4 {
+            fresh.send(Cmd::Step);
+        }
+        assert_eq!(f.counts, frame(&fresh).counts);
+    }
+
+    #[test]
+    fn queued_step_backs_add_up() {
+        let worker = spawn(&at(R_PENTOMINO, 0, 0));
+        for _ in 0..5 {
+            worker.send(Cmd::Step);
+        }
+        frame(&worker);
+        for _ in 0..3 {
+            worker.send(Cmd::StepBack);
+        }
+        assert_eq!(frame(&worker).generation, 2);
+    }
+
+    #[test]
+    fn step_back_pauses_a_running_simulation() {
+        let worker = spawn(&at(R_PENTOMINO, 0, 0));
+        worker.send(Cmd::SetSpeed(Speed::PerSecond(500)));
+        worker.send(Cmd::Run);
+        frame_when(&worker, |f| f.generation > 20);
+        worker.send(Cmd::StepBack);
+        let g = frame(&worker).generation;
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(frame(&worker).generation, g);
+    }
+
+    #[test]
+    fn nothing_to_step_back_to_at_the_start() {
+        let worker = spawn(&at(R_PENTOMINO, 0, 0));
+        assert!(!frame(&worker).can_step_back);
+        worker.send(Cmd::StepBack);
+        assert_eq!(frame(&worker).generation, 0);
+    }
+
+    #[test]
+    fn step_back_ignored_after_finish() {
+        let worker = spawn(&at(BLOCK, 0, 0));
+        let f = finish(&worker);
+        worker.send(Cmd::StepBack);
+        let g = frame(&worker);
+        assert!(g.outcome.is_some());
+        assert_eq!(g.generation, f.generation);
+        assert!(!g.can_step_back);
+        assert!(worker.stop().outcome().is_some());
+    }
+
+    #[test]
+    fn history_follows_a_step_back() {
+        let worker = spawn(&at(R_PENTOMINO, 0, 0));
+        for _ in 0..5 {
+            worker.send(Cmd::Step);
+        }
+        let first = frame(&worker);
+        assert_eq!(first.history_from, 0);
+        assert_eq!(first.history.len(), 6);
+
+        worker.send(Cmd::StepBack);
+        worker.send(Cmd::StepBack);
+        let f = frame(&worker);
+        assert_eq!(f.generation, 3);
+        assert_eq!(f.history_from, 4);
+        assert!(f.history.is_empty());
+
+        worker.send(Cmd::Step);
+        let f = frame(&worker);
+        assert_eq!(f.history_from, 4);
+        assert_eq!(f.history, [first.history[4]]);
+    }
+
+    /// Rows `[generation, tag, 0, 0, 0]` for the generations `from..=to`.
+    fn rows(from: u64, to: u64, tag: u64) -> Vec<[u64; 5]> {
+        (from..=to).map(|g| [g, tag, 0, 0, 0]).collect()
+    }
+
+    #[test]
+    fn merge_history_joins_contiguous_frames() {
+        let (from, merged) = merge_history(90, rows(90, 100, 0), 101, rows(101, 105, 1));
+        assert_eq!(from, 90);
+        assert_eq!(merged.len(), 16);
+        assert_eq!(merged, [rows(90, 100, 0), rows(101, 105, 1)].concat());
+    }
+
+    #[test]
+    fn merge_history_cuts_rows_a_step_back_undid() {
+        let (from, merged) = merge_history(90, rows(90, 100, 0), 98, rows(98, 105, 1));
+        assert_eq!(from, 90);
+        assert_eq!(merged, [rows(90, 97, 0), rows(98, 105, 1)].concat());
+    }
+
+    #[test]
+    fn merge_history_takes_a_newer_frame_that_starts_earlier() {
+        let (from, merged) = merge_history(90, rows(90, 100, 0), 80, rows(80, 85, 1));
+        assert_eq!(from, 80);
+        assert_eq!(merged, rows(80, 85, 1));
     }
 }
