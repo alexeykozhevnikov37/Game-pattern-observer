@@ -29,6 +29,7 @@ pub type AreaBits = [u16; 16];
 const LIMIT: usize = PERIOD_LIMIT as usize;
 
 /// What is remembered of one area.
+#[derive(Clone)]
 struct Area {
     /// The fingerprints of the last `LIMIT` ticks, by tick modulo `LIMIT`.
     history: [u64; LIMIT],
@@ -124,7 +125,7 @@ impl Area {
 }
 
 /// Watches the areas with unrecognised cells, tick by tick.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Observer {
     areas: FxHashMap<AreaCoord, Area>,
     now: u64,

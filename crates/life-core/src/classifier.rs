@@ -84,6 +84,7 @@ pub type Census = BTreeMap<PatternKey, u64>;
 
 /// A tracked object: a pattern that has gone through its phases since it was
 /// matched or found.
+#[derive(Clone)]
 pub struct Object {
     pub id: u64,
     pub pattern: Arc<Periodic>,
@@ -212,7 +213,7 @@ impl Object {
 }
 
 /// A set of cells, as rows of bits by tile. Only looked up, never iterated.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct CellSet(FxHashMap<TileCoord, Rows>);
 
 impl CellSet {
@@ -239,6 +240,7 @@ impl CellSet {
 }
 
 /// Classifies the live cells of one run, tick by tick.
+#[derive(Clone)]
 pub struct Classifier {
     /// Tracked objects by id; ids grow in creation order.
     objects: BTreeMap<u64, Object>,
