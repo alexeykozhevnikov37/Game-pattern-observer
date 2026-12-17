@@ -103,7 +103,10 @@ definition always produces the same cells.
 | Rectangle fill | m, n, p | Each cell of an m×n rectangle is alive with probability p |
 | Circle fill | r, p | Each cell within radius r is alive with probability p |
 | Gradient circle | r, p | Probability is p at the centre and falls linearly with distance to 0 at radius r |
-| Random lines | m, n, count | `count` straight lines, one cell thick, between random points of an m×n rectangle **(call: count parameter, 1-cell thickness, no probability)** |
+| Random lines | m, n, count | `count` straight lines, one cell thick, each horizontal or vertical (never diagonal or oblique), between random points of an m×n rectangle **(call: count parameter, 1-cell thickness, no probability)** |
+| Empty (GUI only) | none | No cells: a blank board to draw on |
+
+**Limits:** m and n up to 8,000, r up to 4,000, count up to 20,000.
 
 **Symmetry**: none (default); one axis, horizontal; one axis, diagonal;
 centre (180° rotation); two axes (vertical and horizontal).
@@ -273,6 +276,8 @@ Full screen by default.
   not-yet-started simulation.
 - **Draw / Select** tool switch (Editing only; Draw is the default).
 - **Start**, then **Pause / Resume**.
+- **Step** — one tick, then paused. From Editing it starts the run; while
+  running it pauses after the tick.
 - **Speed** — from 1 step per second to instant. Instant runs the engine flat
   out and redraws once per frame **(call)**.
 - **Grid** toggle — a square dark-grey grid.

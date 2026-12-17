@@ -11,7 +11,6 @@ use life_core::index::PatternIndex;
 use life_core::pattern::{Category, PatternKey, Periodic, from_key};
 use life_core::rle::RleError;
 use life_core::sim::{EVICT_DELAY, Outcome, Simulation};
-use life_core::soup::generate;
 use life_core::stats::read_soup;
 use life_core::{Cell, Universe};
 
@@ -41,6 +40,7 @@ pub enum Action {
     Start,
     Pause,
     Resume,
+    Step,
     Draw,
     Select,
     EditCells,
@@ -57,6 +57,7 @@ pub fn allowed(state: State, action: Action) -> bool {
         Start | Draw | Select | EditCells => state == State::Editing,
         Pause => state == State::Running,
         Resume => state == State::Paused,
+        Step => state != State::Finished,
         PanRightDrag | Animate => state != State::Editing,
         NamePattern => state == State::Finished,
     }
@@ -76,6 +77,7 @@ enum Command {
     Start,
     Pause,
     Resume,
+    Step,
 }
 
 /// The simulation in each state.
@@ -223,6 +225,7 @@ impl App {
             Some(Command::Start) => self.start(&ctx),
             Some(Command::Pause) => self.pause(true),
             Some(Command::Resume) => self.pause(false),
+            Some(Command::Step) => self.step(&ctx),
             None => {}
         }
         if !ctx.input(|i| i.pointer.any_down()) {
@@ -256,6 +259,7 @@ impl App {
             } else {
                 button(ui, Action::Pause, "Pause", Command::Pause);
             }
+            button(ui, Action::Step, "Step", Command::Step);
             ui.separator();
             ui.label("Speed");
             let before = self.speed;
@@ -596,11 +600,11 @@ impl App {
 
     /// OK in the new simulation dialog.
     fn accept_form(&mut self) {
-        match self.form.parse() {
-            Ok(spec) => {
+        match self.form.cells() {
+            Ok(cells) => {
                 self.form_open = false;
                 self.form_error = None;
-                self.set_editing(&generate(&spec));
+                self.set_editing(&cells);
             }
             Err(message) => self.form_error = Some(message),
         }
@@ -661,6 +665,27 @@ impl App {
     }
 
     fn start(&mut self, ctx: &egui::Context) {
+        self.launch(ctx, Cmd::Run, State::Running);
+    }
+
+    /// Takes one step and pauses, starting the run if it is being edited.
+    fn step(&mut self, ctx: &egui::Context) {
+        match &self.sim {
+            Sim::Editing(_) => self.launch(ctx, Cmd::Step, State::Paused),
+            Sim::Live(worker) => {
+                worker.send(Cmd::Step);
+                self.state = State::Paused;
+                // A paused run is only asked for a frame when the view
+                // changes, so ask for the new generation here.
+                self.requested = None;
+                ctx.request_repaint();
+            }
+            Sim::Finished(_) => {}
+        }
+    }
+
+    /// Hands the edited cells to a new worker, whose first command is `first`.
+    fn launch(&mut self, ctx: &egui::Context, first: Cmd, state: State) {
         let Sim::Editing(universe) = &self.sim else {
             return;
         };
@@ -675,9 +700,9 @@ impl App {
             Box::new(move || repaint_ctx.request_repaint()),
         );
         worker.send(Cmd::SetSpeed(self.speed));
-        worker.send(Cmd::Run);
+        worker.send(first);
         self.sim = Sim::Live(worker);
-        self.state = State::Running;
+        self.state = state;
         self.reset_run();
     }
 
@@ -827,6 +852,7 @@ mod tests {
             (Start, [true, false, false, false]),
             (Pause, [false, true, false, false]),
             (Resume, [false, false, true, false]),
+            (Step, [true, true, true, false]),
             (Draw, [true, false, false, false]),
             (Select, [true, false, false, false]),
             (EditCells, [true, false, false, false]),
@@ -841,7 +867,7 @@ mod tests {
                 cases += 1;
             }
         }
-        assert_eq!(cases, 44);
+        assert_eq!(cases, 48);
     }
 
     use std::time::Instant;
@@ -850,7 +876,7 @@ mod tests {
     use eframe::egui::{Pos2, RawInput, Vec2};
     use life_core::Rect;
     use life_core::shape::translate;
-    use life_core::soup::Symmetry;
+    use life_core::soup::{Symmetry, generate};
 
     const BLOCK: [Cell; 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
 
@@ -1099,6 +1125,28 @@ mod tests {
     }
 
     #[test]
+    fn empty_template_gives_a_blank_board_to_draw_on() {
+        let (ctx, mut app) = editing(&BLOCK);
+        app.open_form();
+        app.form = NewSimForm {
+            template_kind: dialogs::EMPTY_TEMPLATE,
+            // None of the fields is used.
+            m: "junk".into(),
+            seed: "junk".into(),
+            ..rect_form("10", "0.5")
+        };
+        run_frame(&ctx, &mut app);
+        run_frame(&ctx, &mut app);
+        assert!(shown(&ctx, &mut app, "Empty"));
+        assert!(!shown(&ctx, &mut app, "Seed"));
+        assert!(!shown(&ctx, &mut app, "Symmetry"));
+        click_text(&ctx, &mut app, "OK");
+        assert!(!app.form_open);
+        assert_eq!(app.state, State::Editing);
+        assert_eq!(population(&app), 0);
+    }
+
+    #[test]
     fn pause_and_resume() {
         let (ctx, mut app) = (egui::Context::default(), app());
         app.form = rect_form("100", "0.5");
@@ -1124,6 +1172,31 @@ mod tests {
         run_until(&ctx, &mut app, |a| {
             a.frame.as_ref().unwrap().generation > paused_at
         });
+    }
+
+    #[test]
+    fn step_button_takes_one_tick_at_a_time() {
+        let mut cells = BLOCK.to_vec();
+        cells.extend(at("b2o$2o$bo!", 40, 0));
+        let (ctx, mut app) = editing(&cells);
+        let at_generation = |n| move |a: &App| a.frame.as_ref().is_some_and(|f| f.generation == n);
+        for generation in 1..=3 {
+            click_text(&ctx, &mut app, "Step");
+            assert_eq!(app.state, State::Paused);
+            run_until(&ctx, &mut app, at_generation(generation));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        run_frame(&ctx, &mut app);
+        assert_eq!(app.frame.as_ref().unwrap().generation, 3);
+        assert_eq!(app.history.rows.len(), 4);
+    }
+
+    #[test]
+    fn step_button_pauses_a_running_simulation() {
+        let (ctx, mut app) = editing(&at("b2o$2o$bo!", 0, 0));
+        app.start(&ctx);
+        click_text(&ctx, &mut app, "Step");
+        assert_eq!(app.state, State::Paused);
     }
 
     #[test]

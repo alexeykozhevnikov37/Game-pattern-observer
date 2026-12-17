@@ -53,6 +53,8 @@ pub struct ViewRequest {
 pub enum Cmd {
     Run,
     Pause,
+    /// Takes one step and stays paused.
+    Step,
     SetSpeed(Speed),
     Request(ViewRequest),
     Stop,
@@ -286,6 +288,7 @@ impl Runner {
                 match cmd {
                     Cmd::Run => self.run(),
                     Cmd::Pause => self.running = false,
+                    Cmd::Step => self.single_step(),
                     Cmd::SetSpeed(speed) => self.set_speed(speed),
                     Cmd::Request(r) => request = Some(r),
                     Cmd::Stop => return,
@@ -326,6 +329,13 @@ impl Runner {
             self.running = true;
             self.restart_clock();
         }
+    }
+
+    fn single_step(&mut self) {
+        if self.sim.outcome().is_none() {
+            self.step();
+        }
+        self.running = false;
     }
 
     fn set_speed(&mut self, speed: Speed) {
@@ -532,6 +542,27 @@ mod tests {
         let second = frame(&worker);
         assert!(first.generation > 0);
         assert_eq!(first.generation, second.generation);
+    }
+
+    #[test]
+    fn step_takes_one_generation_and_pauses() {
+        let worker = spawn(&at(R_PENTOMINO, 0, 0));
+        worker.send(Cmd::Step);
+        assert_eq!(frame(&worker).generation, 1);
+        worker.send(Cmd::Run);
+        frame_when(&worker, |f| f.generation > 1);
+        worker.send(Cmd::Step);
+        let stepped = frame(&worker).generation;
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(frame(&worker).generation, stepped);
+    }
+
+    #[test]
+    fn step_ignored_after_finish() {
+        let worker = spawn(&at(BLOCK, 0, 0));
+        let end = finish(&worker);
+        worker.send(Cmd::Step);
+        assert_eq!(frame(&worker).generation, end.generation);
     }
 
     #[test]
