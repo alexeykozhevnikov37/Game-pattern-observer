@@ -7,15 +7,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
+use life_core::Cell;
 use life_core::catalogue::{Catalogue, CatalogueError};
 use life_core::pattern::{Category, Periodic};
 use life_core::shape::bbox;
-use life_core::soup::{SoupKind, SoupSpec, Symmetry, Template, validate};
+use life_core::soup::{SoupKind, SoupSpec, Symmetry, Template, generate, validate};
 
 use crate::render::colour;
 
 /// The templates in the order of `NewSimForm::template_kind`.
-pub const TEMPLATES: [&str; 4] = ["Rectangle", "Circle", "Gradient", "Lines"];
+pub const TEMPLATES: [&str; 5] = ["Rectangle", "Circle", "Gradient", "Lines", "Empty"];
+
+/// The template with no cells, for drawing on: it uses none of the fields.
+pub const EMPTY_TEMPLATE: usize = 4;
 
 /// The fields of the new simulation dialog, as typed.
 #[derive(Clone, PartialEq, Debug)]
@@ -48,6 +52,14 @@ impl NewSimForm {
     /// Replaces the seed with a fresh random one.
     pub fn reseed(&mut self) {
         self.seed = random_seed().to_string();
+    }
+
+    /// The starting cells of the form, or the message of [`NewSimForm::parse`].
+    pub fn cells(&self) -> Result<Vec<Cell>, String> {
+        if self.template_kind == EMPTY_TEMPLATE {
+            return Ok(Vec::new());
+        }
+        Ok(generate(&self.parse()?))
     }
 
     /// The soup of the form, or a message that starts with the offending field.
@@ -154,6 +166,7 @@ pub fn new_sim(ctx: &egui::Context, form: &mut NewSimForm, error: Option<&str>) 
                         ("Density p", &mut form.p),
                     ],
                     1 | 2 => &mut [("Radius r", &mut form.r), ("Density p", &mut form.p)],
+                    EMPTY_TEMPLATE => &mut [],
                     _ => &mut [
                         ("Width m", &mut form.m),
                         ("Height n", &mut form.n),
@@ -165,27 +178,9 @@ pub fn new_sim(ctx: &egui::Context, form: &mut NewSimForm, error: Option<&str>) 
                     ui.text_edit_singleline(*value);
                     ui.end_row();
                 }
-                ui.label("Symmetry");
-                let name = SYMMETRIES
-                    .iter()
-                    .find(|(s, _)| *s == form.symmetry)
-                    .map_or("", |(_, n)| n);
-                egui::ComboBox::from_id_salt("symmetry")
-                    .selected_text(name)
-                    .show_ui(ui, |ui| {
-                        for (symmetry, name) in SYMMETRIES {
-                            ui.selectable_value(&mut form.symmetry, symmetry, name);
-                        }
-                    });
-                ui.end_row();
-                ui.label("Seed");
-                ui.horizontal(|ui| {
-                    ui.text_edit_singleline(&mut form.seed);
-                    if ui.button("Random").clicked() {
-                        form.seed = random_seed().to_string();
-                    }
-                });
-                ui.end_row();
+                if form.template_kind != EMPTY_TEMPLATE {
+                    seeded_rows(ui, form);
+                }
             });
         if let Some(message) = error {
             ui.colored_label(ui.visuals().error_fg_color, message);
@@ -203,6 +198,31 @@ pub fn new_sim(ctx: &egui::Context, form: &mut NewSimForm, error: Option<&str>) 
         choice = Some(Choice::Cancel);
     }
     choice
+}
+
+/// The rows of the new simulation dialog that only a generated soup has.
+fn seeded_rows(ui: &mut egui::Ui, form: &mut NewSimForm) {
+    ui.label("Symmetry");
+    let name = SYMMETRIES
+        .iter()
+        .find(|(s, _)| *s == form.symmetry)
+        .map_or("", |(_, n)| n);
+    egui::ComboBox::from_id_salt("symmetry")
+        .selected_text(name)
+        .show_ui(ui, |ui| {
+            for (symmetry, name) in SYMMETRIES {
+                ui.selectable_value(&mut form.symmetry, symmetry, name);
+            }
+        });
+    ui.end_row();
+    ui.label("Seed");
+    ui.horizontal(|ui| {
+        ui.text_edit_singleline(&mut form.seed);
+        if ui.button("Random").clicked() {
+            form.seed = random_seed().to_string();
+        }
+    });
+    ui.end_row();
 }
 
 /// How long the preview shows each phase: 8 phases a second.

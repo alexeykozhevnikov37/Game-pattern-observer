@@ -17,7 +17,7 @@ pub enum Template {
     Circle { r: u32, p: f64 },
     /// A disc whose probability falls linearly from `p` at the centre to 0 at the rim.
     Gradient { r: u32, p: f64 },
-    /// `count` random line segments in an `m` by `n` rectangle.
+    /// `count` random horizontal or vertical segments in an `m` by `n` rectangle.
     Lines { m: u32, n: u32, count: u32 },
 }
 
@@ -51,11 +51,11 @@ pub struct SoupSpec {
 }
 
 /// Largest rectangle side.
-pub const MAX_SIDE: u32 = 4000;
+pub const MAX_SIDE: u32 = 8000;
 /// Largest disc radius.
-pub const MAX_RADIUS: u32 = 2000;
+pub const MAX_RADIUS: u32 = 4000;
 /// Largest number of lines.
-pub const MAX_LINES: u32 = 10_000;
+pub const MAX_LINES: u32 = 20_000;
 
 /// Checks the parameters of `kind`; the message starts with the offending one.
 pub fn validate(kind: &SoupKind) -> Result<(), String> {
@@ -189,44 +189,22 @@ fn disc(r: u32, rng: &mut SplitMix64, chance: impl Fn(f64) -> f64) -> (Frame, Ve
     (frame, cells)
 }
 
-/// Draws `count` segments between random points of `frame`.
+/// Draws `count` horizontal or vertical segments inside `frame`.
 fn lines(frame: Frame, count: u32, rng: &mut SplitMix64) -> Vec<Cell> {
     let mut cells = BTreeSet::new();
     let (w, h) = (frame.w as u32, frame.h as u32);
     for _ in 0..count {
-        let mut point = || {
-            let x = frame.x0 + rng.below(w) as i32;
-            let y = frame.y0 + rng.below(h) as i32;
-            (x, y)
-        };
-        let from = point();
-        let to = point();
-        bresenham(from, to, &mut cells);
+        let horizontal = rng.below(2) == 0;
+        // The side the segment runs along, then the one it lies across.
+        let (along, across) = if horizontal { (w, h) } else { (h, w) };
+        let fixed = rng.below(across) as i32;
+        let (a, b) = (rng.below(along) as i32, rng.below(along) as i32);
+        cells.extend((a.min(b)..=a.max(b)).map(|i| {
+            let (x, y) = if horizontal { (i, fixed) } else { (fixed, i) };
+            (frame.x0 + x, frame.y0 + y)
+        }));
     }
     cells.into_iter().collect()
-}
-
-/// Adds the 8-connected line from `from` to `to`, both ends included.
-fn bresenham(from: Cell, to: Cell, cells: &mut BTreeSet<Cell>) {
-    let (mut x, mut y) = from;
-    let (dx, dy) = ((to.0 - x).abs(), -(to.1 - y).abs());
-    let (sx, sy) = ((to.0 - x).signum(), (to.1 - y).signum());
-    let mut error = dx + dy;
-    loop {
-        cells.insert((x, y));
-        if (x, y) == to {
-            break;
-        }
-        let doubled = 2 * error;
-        if doubled >= dy {
-            error += dy;
-            x += sx;
-        }
-        if doubled <= dx {
-            error += dx;
-            y += sy;
-        }
-    }
 }
 
 /// Keeps the generating part of the box and adds its mirror images.
@@ -292,7 +270,7 @@ impl SoupKind {
             Template::Rect { m, n, p } => format!("rect-{m}x{n}-p{p}"),
             Template::Circle { r, p } => format!("circle-r{r}-p{p}"),
             Template::Gradient { r, p } => format!("gradient-r{r}-p{p}"),
-            Template::Lines { m, n, count } => format!("lines-{m}x{n}-c{count}"),
+            Template::Lines { m, n, count } => format!("straight-lines-{m}x{n}-c{count}"),
         };
         let symmetry = match self.symmetry {
             Symmetry::None => "none",
@@ -421,7 +399,7 @@ mod tests {
             n: 6,
             count: 2,
         };
-        let golden: Vec<Cell> = vec![(-1, 1), (0, 1), (1, 0), (2, 0), (3, -1), (3, 0)];
+        let golden: Vec<Cell> = vec![(0, 1), (1, -1), (1, 0), (1, 1), (1, 2), (2, 1), (3, 1)];
         assert_eq!(soup(lines, Symmetry::None, 1), golden);
     }
 
@@ -533,6 +511,23 @@ mod tests {
     }
 
     #[test]
+    fn lines_are_horizontal_or_vertical() {
+        let template = Template::Lines {
+            m: 50,
+            n: 40,
+            count: 1,
+        };
+        let (mut across, mut down) = (false, false);
+        for seed in 0..40 {
+            let b = bbox(&soup(template.clone(), Symmetry::None, seed)).unwrap();
+            assert!(b.x0 == b.x1 || b.y0 == b.y1, "seed {seed}: {b:?}");
+            across |= b.width() > 1;
+            down |= b.height() > 1;
+        }
+        assert!(across && down, "across {across}, down {down}");
+    }
+
+    #[test]
     fn symmetries_hold() {
         for side in [17u32, 16] {
             // The box is x0..=x0 + side - 1 on both axes.
@@ -583,13 +578,13 @@ mod tests {
             (circle(10, f64::INFINITY), none, "p"),
             (gradient(10, 1.5), none, "p"),
             (rect(0, 10, 0.5), none, "m"),
-            (rect(4001, 10, 0.5), none, "m"),
+            (rect(8001, 10, 0.5), none, "m"),
             (rect(10, 0, 0.5), none, "n"),
-            (lines(10, 4001, 1), none, "n"),
+            (lines(10, 8001, 1), none, "n"),
             (circle(0, 0.5), none, "r"),
-            (circle(2001, 0.5), none, "r"),
-            (gradient(2001, 0.5), none, "r"),
-            (lines(10, 10, 10_001), none, "count"),
+            (circle(4001, 0.5), none, "r"),
+            (gradient(4001, 0.5), none, "r"),
+            (lines(10, 10, 20_001), none, "count"),
             (rect(10, 12, 0.5), Symmetry::Diagonal, "m"),
             (lines(10, 12, 1), Symmetry::Diagonal, "m"),
         ];
@@ -602,9 +597,9 @@ mod tests {
             );
         }
         for template in [
-            rect(1, 4000, 0.0),
-            circle(2000, 1.0),
-            lines(4000, 4000, 10_000),
+            rect(1, 8000, 0.0),
+            circle(4000, 1.0),
+            lines(8000, 8000, 20_000),
         ] {
             let kind = SoupKind {
                 template,
@@ -653,6 +648,9 @@ mod tests {
             n: 64,
             count: 12,
         };
-        assert_eq!(slug(lines, Symmetry::Diagonal), "lines-64x64-c12-diagonal");
+        assert_eq!(
+            slug(lines, Symmetry::Diagonal),
+            "straight-lines-64x64-c12-diagonal"
+        );
     }
 }

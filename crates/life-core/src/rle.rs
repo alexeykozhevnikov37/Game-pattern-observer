@@ -2,6 +2,7 @@
 
 use crate::Cell;
 use crate::shape::{bbox, normalize};
+use crate::soup::MAX_SIDE;
 
 /// A parsed pattern file.
 pub struct Rle {
@@ -93,7 +94,7 @@ pub fn body(cells: &[Cell]) -> String {
 const LINE_LIMIT: usize = 70;
 
 /// Most live cells a file may hold: a full soup of the largest template.
-const MAX_CELLS: u64 = 16_000_000;
+const MAX_CELLS: u64 = (MAX_SIDE as u64) * (MAX_SIDE as u64);
 
 /// Live cells lie below this coordinate, leaving `i32` room for the pattern to evolve.
 const MAX_COORD: u64 = 1 << 30;
@@ -351,7 +352,7 @@ mod tests {
             "2000000000bo!",
             "2000000000$o!",
             "99999999999999999999b99999999999999999999bo!",
-            "4000$16000001o!",
+            "8000$64000001o!",
         ] {
             assert!(is_syntax_error(text), "{text:?} was accepted");
         }
