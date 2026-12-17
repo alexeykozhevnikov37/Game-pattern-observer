@@ -166,6 +166,9 @@ mod tests {
             }
         }
         assert_eq!(a.universe.cells(), b.universe.cells());
+        assert_eq!(a.classifier.census(), b.classifier.census());
+        assert_eq!(a.classifier.detected(), b.classifier.detected());
+        assert_eq!(a.classifier.evicted(), b.classifier.evicted());
     }
 
     #[test]

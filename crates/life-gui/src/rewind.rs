@@ -97,8 +97,18 @@ impl Rewind {
             .rposition(|c| c.universe.generation() <= target)
             .expect("a checkpoint at or before the floor");
         self.checkpoints.truncate(base + 1);
-        let mut sim = self.checkpoints[base].clone();
-        if sim.universe.generation() < floor {
+        let below_floor = self.checkpoints[base].universe.generation() < floor;
+        if below_floor && self.checkpoints.len() == 2 {
+            // The checkpoint at the floor would push it out anyway; dropping
+            // it first keeps at most four copies of the simulation alive.
+            self.checkpoints.remove(0);
+        }
+        let mut sim = self
+            .checkpoints
+            .last()
+            .expect("never without a checkpoint")
+            .clone();
+        if below_floor {
             replay(&mut sim, floor);
             self.push_checkpoint(sim.clone());
         }
@@ -188,6 +198,9 @@ mod tests {
         assert_eq!(a.classifier.counts(), b.classifier.counts());
         assert_eq!(a.outcome(), b.outcome());
         assert_eq!(a.universe.cells(), b.universe.cells());
+        assert_eq!(a.classifier.census(), b.classifier.census());
+        assert_eq!(a.classifier.detected(), b.classifier.detected());
+        assert_eq!(a.classifier.evicted(), b.classifier.evicted());
     }
 
     fn generation(r: &Rewind) -> u64 {
@@ -243,24 +256,43 @@ mod tests {
 
     #[test]
     fn a_run_with_step_backs_ends_like_an_untouched_one() {
-        let mut untouched = sim(&r_pentomino());
-        while untouched.step().is_none() {}
-        for budget in BUDGETS {
-            let mut r = Rewind::with_budget(sim(&r_pentomino()), budget);
-            let mut high = 0;
-            let mut backs = 0;
-            while r.step().is_none() {
-                let g = generation(&r);
-                if g > high {
-                    high = g;
-                    if g.is_multiple_of(50) {
-                        assert_eq!(r.step_back(5), 5);
-                        backs += 1;
+        // A seeded soup meets patterns the catalogue lacks, so the pattern
+        // index grows during the run.
+        let soup = generate(&SoupSpec {
+            kind: SoupKind {
+                template: Template::Rect {
+                    m: 64,
+                    n: 64,
+                    p: 0.5,
+                },
+                symmetry: Symmetry::None,
+            },
+            seed: 11,
+        });
+        for (cells, meets_unknown) in [(r_pentomino(), false), (soup, true)] {
+            let mut untouched = sim(&cells);
+            while untouched.step().is_none() {}
+            if meets_unknown {
+                let index = untouched.clone().classifier.into_index();
+                assert!(index.found_count() > 0, "the soup met no unknown pattern");
+            }
+            for budget in BUDGETS {
+                let mut r = Rewind::with_budget(sim(&cells), budget);
+                let mut high = 0;
+                let mut backs = 0;
+                while r.step().is_none() {
+                    let g = generation(&r);
+                    if g > high {
+                        high = g;
+                        if g.is_multiple_of(50) {
+                            assert_eq!(r.step_back(5), 5);
+                            backs += 1;
+                        }
                     }
                 }
+                assert!(backs > 10, "only {backs} step backs");
+                same(r.sim(), &untouched);
             }
-            assert!(backs > 10, "only {backs} step backs");
-            same(r.sim(), &untouched);
         }
     }
 
@@ -314,6 +346,26 @@ mod tests {
     }
 
     #[test]
+    fn a_step_back_from_two_checkpoints_below_the_floor_keeps_the_newer() {
+        // With budget 0 the newest checkpoint never falls below the floor, so
+        // only checkpoints left by step backs can: 490 here, once the furthest
+        // generation has moved 10 or more past where it was.
+        let mut r = Rewind::with_budget(sim(&r_pentomino()), u32::MAX);
+        steps(&mut r, 500);
+        assert_eq!(r.step_back(1), 1);
+        assert_eq!(r.checkpoint_generations(), [0, 490]);
+        steps(&mut r, 21);
+        assert_eq!(generation(&r), 520);
+        assert_eq!(r.step_back(1), 1);
+        assert_eq!(r.checkpoint_generations(), [490, 510]);
+        assert_eq!(generation(&r), 519);
+        same(r.sim(), &fresh(&r_pentomino(), 519));
+        assert_eq!(r.step_back(9), 9);
+        assert_eq!(r.checkpoint_generations(), [490, 510]);
+        same(r.sim(), &fresh(&r_pentomino(), 510));
+    }
+
+    #[test]
     #[ignore = "timing: run in release with --ignored --nocapture"]
     fn checkpoints_cost_nothing_measurable() {
         const GENERATIONS: u64 = 300;
@@ -328,7 +380,7 @@ mod tests {
             },
             seed: 1,
         });
-        let (mut bare, mut rewind) = (Vec::new(), Vec::new());
+        let (mut bare, mut rewind, mut taken) = (Vec::new(), Vec::new(), Vec::new());
         for _ in 0..3 {
             let mut s = sim(&cells);
             let start = Instant::now();
@@ -344,11 +396,18 @@ mod tests {
                 assert!(r.step().is_none(), "the soup settled early");
             }
             rewind.push(start.elapsed());
+            let checkpoints = r.checkpoint_generations();
+            assert_ne!(
+                checkpoints,
+                [0],
+                "no checkpoint taken in {GENERATIONS} generations"
+            );
+            taken.push(checkpoints);
         }
         let best = |times: &[Duration]| *times.iter().min().expect("three rounds");
         let ratio = best(&rewind).as_secs_f64() / best(&bare).as_secs_f64();
         println!(
-            "1000x1000 soup, {GENERATIONS} generations: bare {bare:?}, rewind {rewind:?}, ratio {ratio:.3}"
+            "1000x1000 soup, {GENERATIONS} generations: bare {bare:?}, rewind {rewind:?}, ratio {ratio:.3}, checkpoints {taken:?}"
         );
         assert!(ratio <= 1.03, "ratio {ratio:.3}, bound 1.03");
     }

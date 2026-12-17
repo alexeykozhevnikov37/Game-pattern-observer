@@ -332,6 +332,9 @@ impl Runner {
                 }
             }
             if back > 0 {
+                // The replay reads no command, `Stop` included, so a thread
+                // the UI abandoned finishes it before it exits. The replay is
+                // bounded (it starts from a checkpoint) and off the UI thread.
                 self.step_back(back);
             }
             if self.running {
@@ -865,7 +868,11 @@ mod tests {
         for _ in 0..4 {
             fresh.send(Cmd::Step);
         }
-        assert_eq!(f.counts, frame(&fresh).counts);
+        let g = frame(&fresh);
+        assert_eq!(g.generation, 4);
+        assert_eq!(f.counts, g.counts);
+        assert_eq!(f.rgba, g.rgba);
+        assert_eq!(f.ranked, g.ranked);
     }
 
     #[test]
