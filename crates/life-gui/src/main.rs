@@ -5,6 +5,7 @@ mod edit;
 mod graph;
 mod logfile;
 mod render;
+mod rewind;
 mod stats_panel;
 mod view;
 mod worker;
